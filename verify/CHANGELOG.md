@@ -3,6 +3,16 @@
 All notable changes to `com.intyga:intyga-verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.4.0]
+
+- Malformed witnesses are a refusal, never an exception or a dropped element (audit A-04, 6 Nov
+  2026): a `null` element, an empty object, or a missing, empty or non-string `signature` in
+  `signatures` returns a refusal ("receipt carries a malformed witness…"; `delegation …` /
+  `authority …`) from all four verifiers before any witness is counted. `witnessesOf` used to drop
+  such elements silently.
+- Pinned by the new shared `tenant-binding-vectors.json` cases (subsecond authority interval and
+  containment, malformed and empty-signature witness beside a valid one).
+
 ## [2.3.0]
 
 - DIV §4.3.2 "Enrolled approver devices" (targets DIV 1.3.0). `ApprovalRequirement` gains a

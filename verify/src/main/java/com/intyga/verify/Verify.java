@@ -230,6 +230,8 @@ public final class Verify {
     ApprovalReceipt ar = new ApprovalReceipt(receipt.canonicalPayload(), null, null, "", Map.of(), receipt.signatures(),
         receipt.signerDid(), receipt.signerPublicKey(), receipt.signature(), receipt.sigAlg(), receipt.authenticatorData(),
         receipt.clientDataJSON(), null, receipt.verificationCode());
+    String malformedWitness = witnessProblem(ar);
+    if (malformedWitness != null) return PlatformVerification.refuse(malformedWitness);
     List<ApprovalWitness> ws = witnessesOf(ar);
     if (ws.isEmpty()) return PlatformVerification.refuse("receipt missing signature material");
     if (ws.size() > Div.MAX_WITNESSES) return PlatformVerification.refuse("receipt carries " + ws.size() + " witnesses, above the " + Div.MAX_WITNESSES + " this verifier will process");
@@ -352,6 +354,8 @@ public final class Verify {
     if (!rebuilt.equals(receipt.canonicalPayload())) return AgentAuthorityVerification.refuse("target/agent/actionPatterns do not match what was sealed");
     if (!opts.allowExpired() && now.isAfter(expiry.plusSeconds(skew))) return AgentAuthorityVerification.refuse("authority has expired (pass VerifyOptions.builder().allowExpired(true) for audit re-verification)");
     if ("AUTO_APPROVED".equals(receipt.sigAlg())) return AgentAuthorityVerification.refuse("an agent authority cannot be auto-approved — granting agent scope requires human signatures");
+    String malformedWitness = witnessProblem(receipt);
+    if (malformedWitness != null) return AgentAuthorityVerification.refuse(malformedWitness.replace("receipt", "authority"));
     List<ApprovalWitness> ws = witnessesOf(receipt); if (ws.isEmpty()) return AgentAuthorityVerification.refuse("authority missing signature material");
     if (ws.size() > Div.MAX_WITNESSES) return AgentAuthorityVerification.refuse("authority carries " + ws.size() + " witnesses, above the " + Div.MAX_WITNESSES + " this verifier will process");
     if (requirement.requiredApprovals() > 1 && expected.approvers().isKeySetMode())
@@ -885,6 +889,8 @@ public final class Verify {
       return VerifyResult.acceptAutoApproved();
     }
 
+    String malformedWitness = witnessProblem(receipt);
+    if (malformedWitness != null) return VerifyResult.refuse(malformedWitness);
     List<ApprovalWitness> witnesses = witnessesOf(receipt);
     if (witnesses.isEmpty()) {
       return VerifyResult.refuse("receipt missing signature material");
@@ -1153,6 +1159,8 @@ public final class Verify {
           "a delegation cannot be auto-approved — delegating approval authority requires human signatures");
     }
 
+    String malformedWitness = witnessProblem(receipt);
+    if (malformedWitness != null) return refuseDelegation(malformedWitness.replace("receipt", "delegation"));
     List<ApprovalWitness> witnesses = witnessesOf(receipt);
     if (witnesses.isEmpty()) {
       return refuseDelegation("delegation missing signature material");
@@ -1402,6 +1410,22 @@ public final class Verify {
   }
 
   /** Normalizes a receipt to a witness list: {@code signatures} if present, else the single-signature fields. */
+  /**
+   * A {@code signatures} array is attacker-supplied JSON: Jackson binds {@code [null]} to a null
+   * element and {@code [{}]} to a witness with no signature. Either is a refusal of the whole
+   * receipt (audit 2026-11-06 A-04), never a silently dropped element: the array is one artifact.
+   * Returns the authored reason, or null when every element has the witness shape. An absent
+   * {@code signerPublicKey} stays allowed (a DID-mode witness takes its key from the anchor).
+   */
+  static String witnessProblem(ApprovalReceipt receipt) {
+    if (receipt.signatures() == null) return null;
+    for (ApprovalWitness w : receipt.signatures()) {
+      if (w == null) return "receipt carries a malformed witness";
+      if (isEmpty(w.signature())) return "receipt carries a malformed witness: signature is not a string";
+    }
+    return null;
+  }
+
   private static List<ApprovalWitness> witnessesOf(ApprovalReceipt receipt) {
     if (receipt.signatures() != null && !receipt.signatures().isEmpty()) {
       // Same guard the single-signature branch below applies, and for the same reason: the list is

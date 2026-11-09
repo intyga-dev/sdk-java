@@ -37,6 +37,26 @@ final class InputHardeningTest {
     assertThrows(IllegalArgumentException.class, () -> Rfc3161.parseGeneralizedTime("20260431120000Z"));
   }
 
+  // Audit 2026-11-06 A-04: a `signatures` element that is null or has no signature is a refusal of
+  // the receipt, never a dropped element and never an exception out of the verifier.
+  @Test void nullOrEmptyWitnessIsARefusalNotAnException() throws Exception {
+    String canonical = Canonical.canonicalIntentPayload("t", "a", "d", Map.of(),
+        new RequesterIdentity("did:r", null), new ApprovalRequirement(1, false, List.of(), false, "human"),
+        "n", "2999-01-01T00:00:00.000Z");
+    Expected expected = new Expected("t", "n", "a", Map.of(), ApproverTrustAnchor.ofPublicKeys(List.of("AAEC")));
+    for (String sigs : List.of("[null]", "[{}]", "[{\"sigAlg\":\"ES256\",\"signerPublicKey\":\"AAEC\"}]")) {
+      ApprovalReceipt receipt = ApprovalReceipt.parse("{\"canonicalPayload\":"
+          + Records.JSON.writeValueAsString(canonical)
+          + ",\"actionDescription\":\"d\",\"params\":{},\"requester\":{\"did\":\"did:r\",\"attestation\":null},\"signatures\":"
+          + sigs + "}");
+      VerifyResult result = assertDoesNotThrow(
+          () -> Verify.verifyApprovalReceipt(receipt, expected, VerifyOptions.defaults()), sigs);
+      assertEquals(false, result.ok(), sigs);
+      assertNotNull(result.reason(), sigs);
+      assertEquals(true, result.reason().contains("malformed witness"), result.reason());
+    }
+  }
+
   @Test void aKeySharedByTwoDidsCountsOnce() {
     Map<String, String> counted = new LinkedHashMap<>();
     assertNull(Verify.sharedKeyProblem(counted, "AAEC", "did:a"));

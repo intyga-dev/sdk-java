@@ -12,11 +12,11 @@ Java 17 or newer. One declared runtime dependency — `jackson-databind`, for JS
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-verify</artifactId>
-  <version>2.3.0</version>
+  <version>2.4.0</version>
 </dependency>
 ```
 
-`com.intyga:intyga-sdk` (the [Java client](../sdk-java)) already depends on this package, so a service that requests approvals can verify them without adding a second dependency.
+`com.intyga:intyga-sdk` (the [Java client](https://github.com/intyga-dev/sdk-java)) already depends on this package, so a service that requests approvals can verify them without adding a second dependency.
 
 ## Verify an approval receipt
 
@@ -173,7 +173,7 @@ later online revocation.
 - Go — [`verify-go`](https://github.com/intyga-dev/verify-go)
 - Rust — [`intyga-verify`](https://github.com/intyga-dev/verify-rust)
 
-For a full client that *requests* approvals (not just verifies them), see [`sdk-java`](../sdk-java).
+For a full client that *requests* approvals (not just verifies them), see [`sdk-java`](https://github.com/intyga-dev/sdk-java).
 
 ## License
 

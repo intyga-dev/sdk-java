@@ -3,6 +3,11 @@
 All notable changes to `com.intyga:intyga-sdk` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.3.1]
+
+- Bundles `com.intyga:intyga-verify` 2.4.0 (malformed witnesses refused, never dropped). No change
+  to this client's own code.
+
 ## [2.3.0]
 
 - DIV §4.3.2 / §5a.4 "Enrolled approver devices" (targets DIV 1.3.0). `TrustBundle.verify` accepts

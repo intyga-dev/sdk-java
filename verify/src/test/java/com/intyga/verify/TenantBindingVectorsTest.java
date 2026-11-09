@@ -238,6 +238,11 @@ final class TenantBindingVectorsTest {
         a.path("delegatedBy").asText());
     VerifyResult result = Verify.verifyAgentDelegationChain(chain, action, options(vector.path("options")));
     assertFalse(result.ok());
-    org.junit.jupiter.api.Assertions.assertEquals("authority link 1 cannot be digested", result.reason());
+    // Refused before the digest is attempted, with the reference's words: a witness without a
+    // signature is a malformed artifact (audit 2026-11-06 A-04), and the chain never reaches the
+    // parent-digest step that this test used to pin ("cannot be digested"). Either way nothing is
+    // silently dropped.
+    org.junit.jupiter.api.Assertions.assertEquals(
+        "authority link 1: authority carries a malformed witness: signature is not a string", result.reason());
   }
 }
