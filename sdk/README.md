@@ -22,11 +22,11 @@ Runtime dependencies: `com.intyga:intyga-verify` and Jackson (`jackson-databind`
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-sdk</artifactId>
-  <version>2.3.1</version>
+  <version>2.3.2</version>
 </dependency>
 ```
 
-Gradle: `implementation("com.intyga:intyga-sdk:2.3.1")`.
+Gradle: `implementation("com.intyga:intyga-sdk:2.3.2")`.
 
 ## Require a human approval before a high-risk action
 

@@ -3,6 +3,11 @@
 All notable changes to `com.intyga:intyga-verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.4.1]
+
+- Depends on `com.fasterxml.jackson.core:jackson-databind` 2.23.0 (was 2.22.4). No change to this
+  verifier's own code or behaviour.
+
 ## [2.4.0]
 
 - Malformed witnesses are a refusal, never an exception or a dropped element (audit A-04, 6 Nov
