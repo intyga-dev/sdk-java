@@ -325,11 +325,17 @@ public final class Ledger {
     // §5.2 algorithm registry: the label is signed, so any other one is not a §5.2 anchor at all.
     return a != null && a.dailyRoot() != null && a.dailyRoot().matches("[0-9a-f]{64}")
         && parseAnchorTimestampMs(a.timestamp()) != null && a.issuer() != null
-        && ("ES256".equals(a.algorithm()) || "Ed25519".equals(a.algorithm()) || "RSA-PSS".equals(a.algorithm()))
+        && ANCHOR_ALGORITHMS.contains(a.algorithm())
         && a.seqStart() != null && a.seqStart().matches("[0-9]{1,20}")
         && a.seqEnd() != null && a.seqEnd().matches("[0-9]{1,20}")
         && a.chainHash() != null && a.chainHash().matches("[0-9a-f]{64}");
   }
+
+  /**
+   * The DEWP §5.2 anchor algorithm registry. {@code ML-DSA-65} (ADR 032) is pure ML-DSA-65 with an
+   * empty context over the raw 32-byte digest, under a 1974-byte SPKI, with a 3309-byte signature.
+   */
+  public static final List<String> ANCHOR_ALGORITHMS = List.of("ES256", "Ed25519", "RSA-PSS", MlDsa.ML_DSA_65);
 
   /**
    * The RAW 32-byte anchor digest, sha256(0x03 || UTF8(anchorPreimage)). These bytes — never their
@@ -384,11 +390,59 @@ public final class Ledger {
   /** Tolerated witness time BEFORE the checkpoint's claimed time (producer clock ahead). */
   public static final long ANCHOR_CLOCK_SKEW_SECONDS = 300;
 
-  /** {@code maxAnchorLagSeconds} null ⇒ {@link #DEFAULT_MAX_ANCHOR_LAG_SECONDS}. */
+  /**
+   * {@code maxAnchorLagSeconds} null ⇒ {@link #DEFAULT_MAX_ANCHOR_LAG_SECONDS}.
+   *
+   * <p>{@code requiredAlgorithms} (ADR 032 / DEWP §5.3): for each listed algorithm at least one anchor
+   * that COUNTS toward the quorum must carry it, and only DEWP-signed (SELF) anchors satisfy it — their
+   * signature is checked under the labelled algorithm, whereas an external witness's label is the
+   * producer's claim. An algorithm this verifier does not support refuses the whole quorum. A
+   * {@code null} entry (which is also how a non-string JSON entry binds) is refused as malformed.
+   */
   public record AnchorPolicy(int requiredAnchors, List<String> trustedIssuers, String quorum,
-      Long maxAnchorLagSeconds) {
+      Long maxAnchorLagSeconds,
+      @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using = StrictStringList.class)
+      List<String> requiredAlgorithms) {
     public AnchorPolicy(int requiredAnchors, List<String> trustedIssuers, String quorum) {
-      this(requiredAnchors, trustedIssuers, quorum, null);
+      this(requiredAnchors, trustedIssuers, quorum, null, null);
+    }
+
+    /** Source-compatible constructor for callers predating {@code requiredAlgorithms}. */
+    public AnchorPolicy(int requiredAnchors, List<String> trustedIssuers, String quorum,
+        Long maxAnchorLagSeconds) {
+      this(requiredAnchors, trustedIssuers, quorum, maxAnchorLagSeconds, null);
+    }
+  }
+
+  /**
+   * Binds a JSON array of strings; a non-array, or any non-string element, binds as a list holding
+   * {@code null} so the verifier refuses it as malformed instead of coercing it (Jackson would read
+   * {@code 5} as {@code "5"}).
+   */
+  static final class StrictStringList extends com.fasterxml.jackson.databind.JsonDeserializer<List<String>> {
+    @Override
+    public List<String> deserialize(com.fasterxml.jackson.core.JsonParser p,
+        com.fasterxml.jackson.databind.DeserializationContext ctxt) throws java.io.IOException {
+      com.fasterxml.jackson.databind.JsonNode node = p.readValueAsTree();
+      List<String> out = new ArrayList<>();
+      if (node == null || !node.isArray()) {
+        out.add(null);
+        return out;
+      }
+      for (com.fasterxml.jackson.databind.JsonNode n : node) out.add(n.isTextual() ? n.textValue() : null);
+      return out;
+    }
+
+    @Override
+    public List<String> getNullValue(com.fasterxml.jackson.databind.DeserializationContext ctxt) {
+      List<String> out = new ArrayList<>();
+      out.add(null);
+      return out;
+    }
+
+    @Override
+    public Object getAbsentValue(com.fasterxml.jackson.databind.DeserializationContext ctxt) {
+      return null;
     }
   }
   /** {@code witnessTimes}: authenticated external witness time per issuer (Unix seconds, earliest). */
@@ -420,7 +474,7 @@ public final class Ledger {
     return null;
   }
 
-  /** Full §5.2 verifier for ES256, Ed25519 and RSA-PSS. Unknown algorithms fail closed. */
+  /** Full §5.2 verifier for ES256, Ed25519, RSA-PSS and ML-DSA-65. Unknown algorithms fail closed. */
   public static boolean verifyAnchorSignature(SignedAnchor anchor, PublicKey key) {
     try {
       if (anchor == null || !isWellFormedAnchor(anchor.anchorInput())) return false;
@@ -430,6 +484,12 @@ public final class Ledger {
         case "ES256" -> {
           ECPublicKey ec = Ecdsa.parseSpkiP256(key.getEncoded());
           return Ecdsa.verifySignature(ec, anchorDigest(anchor.anchorInput()), sig);
+        }
+        case "ML-DSA-65" -> {
+          // Pure ML-DSA-65, empty context, over the raw digest (ADR 032); the key is pinned to an exact
+          // ML-DSA-65 SPKI, so another parameter set (or key type) never verifies under this label.
+          return MlDsa.isMlDsa65(key) && sig.length == MlDsa.SIGNATURE_LENGTH
+              && MlDsa.verify(key, anchorDigest(anchor.anchorInput()), sig);
         }
         case "Ed25519" -> verifier = Signature.getInstance("Ed25519");
         case "RSA-PSS" -> {
@@ -452,6 +512,7 @@ public final class Ledger {
     try {
       String clean = encoded.replaceAll("-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\\s", "");
       byte[] der = Base64.getDecoder().decode(clean);
+      if (MlDsa.ML_DSA_65.equals(algorithm)) return MlDsa.publicKey(der);
       String kf = switch (algorithm) { case "ES256" -> "EC"; case "Ed25519" -> "Ed25519"; case "RSA-PSS" -> "RSA"; default -> throw new IllegalArgumentException(); };
       return "ES256".equals(algorithm) ? Ecdsa.parseSpkiP256(der)
           : KeyFactory.getInstance(kf).generatePublic(new X509EncodedKeySpec(der));
@@ -526,6 +587,19 @@ public final class Ledger {
     if (policy == null || policy.requiredAnchors() < 1 || policy.trustedIssuers() == null
         || !("ALL_MUST_AGREE".equals(policy.quorum()) || "N_OF_M".equals(policy.quorum())))
       return new AnchorQuorumResult(false, List.of(), false, "requiredAnchors must be at least 1", null, Map.of());
+    // Validate the caller's algorithm requirement first: a malformed or unknown entry must refuse,
+    // never be read as "no requirement".
+    List<String> required = policy.requiredAlgorithms();
+    if (required != null) {
+      if (required.stream().anyMatch(java.util.Objects::isNull))
+        return new AnchorQuorumResult(false, List.of(), false,
+            "anchor policy requiredAlgorithms must be an array of algorithm names", null, Map.of());
+      for (String alg : required) {
+        if (!ANCHOR_ALGORITHMS.contains(alg) || (MlDsa.ML_DSA_65.equals(alg) && !MlDsa.supported()))
+          return new AnchorQuorumResult(false, List.of(), false, "anchor policy requires algorithm "
+              + Canonical.stableStringify(alg) + ", which this verifier does not support", null, Map.of());
+      }
+    }
     Set<String> trusted = Set.copyOf(policy.trustedIssuers());
     boolean scopedRekor = rekorIssuer != null || trusted.size() == 1;
     Function<SignedAnchor, Witnessed> verify = a -> {
@@ -565,6 +639,8 @@ public final class Ledger {
           "anchor divergence: issuer " + a.issuer() + " signed a different root for this checkpoint", null, Map.of());
     }
     Set<String> verified = new LinkedHashSet<>(); boolean tsaUnverified = false;
+    /* Algorithms of counted SELF anchors, for requiredAlgorithms. */
+    Set<String> countedAlgorithms = new LinkedHashSet<>();
     Map<String, Long> witnessTimes = new java.util.TreeMap<>();
     List<String> notes = new ArrayList<>();
     for (SignedAnchor a : anchors == null ? List.<SignedAnchor>of() : anchors) {
@@ -592,6 +668,7 @@ public final class Ledger {
         }
       }
       verified.add(a.issuer());
+      if (a.kind() == null || "SELF".equals(a.kind())) countedAlgorithms.add(a.algorithm());
     }
     List<String> issuers = new ArrayList<>(verified); issuers.sort(String::compareTo);
     long present = (anchors == null ? List.<SignedAnchor>of() : anchors).stream()
@@ -599,9 +676,15 @@ public final class Ledger {
         .map(SignedAnchor::issuer).distinct().count();
     long need = "ALL_MUST_AGREE".equals(policy.quorum())
         ? Math.max(policy.requiredAnchors(), present) : policy.requiredAnchors();
-    boolean ok = issuers.size() >= need;
+    boolean quorumMet = issuers.size() >= need && issuers.size() >= 1;
+    List<String> missing = required == null ? List.of()
+        : required.stream().distinct().filter(alg -> !countedAlgorithms.contains(alg)).toList();
+    boolean ok = quorumMet && missing.isEmpty();
     if (tsaUnverified) notes.add("RFC 3161 evidence not verified; configure RFC3161 trust/OpenSSL or inspect evidence");
-    return new AnchorQuorumResult(ok, issuers, false, ok ? null : "anchor quorum not met (" + issuers.size() + "/" + need + ")",
+    String reason = issuers.size() < need ? "anchor quorum not met (" + issuers.size() + "/" + need + ")"
+        : quorumMet && !missing.isEmpty()
+            ? "no counted anchor carries required algorithm(s) " + String.join(", ", missing) : null;
+    return new AnchorQuorumResult(ok, issuers, false, reason,
         notes.isEmpty() ? null : String.join("; ", notes), witnessTimes);
   }
 

@@ -30,16 +30,22 @@ public final class AuditSignatures {
     String alg=c.sigAlg();
     if (!present(alg) && (present(c.signature()) || present(c.signedPayload()) || present(c.signerPublicKey()))) return result("not_checked", "Signature algorithm is missing.");
     if (!present(alg) || alg.equals("AUTO_APPROVED")) return result("not_applicable", "No human signature is declared.");
-    if (!alg.equals("ES256") && !alg.equals("WEBAUTHN")) return result("not_checked", "Unsupported signature algorithm.");
+    boolean dual = alg.equals(DualSignature.DUAL_SIG_ALG);
+    if (!alg.equals("ES256") && !alg.equals("WEBAUTHN") && !dual) return result("not_checked", "Unsupported signature algorithm.");
     if (!present(c.signature()) || !present(c.signedPayload())) return result("not_checked", "Signature or signed payload is missing.");
+    // ADR 032: a runtime without ML-DSA reports a dual leaf unchecked, with the reason — never invalid.
+    if (dual && !MlDsa.supported()) return result("not_checked", MlDsa.UNSUPPORTED_REASON);
     if ((p!=null || evidence!=null) && ExecutionEvidence.isEvidenceLeaf(c)) {
       if (!alg.equals("ES256")) return result("not_checked", "Evidence statements are signed with ES256 only.");
       if (evidence==null) return result("not_checked", "No caller-trusted key for this evidence source.");
       return ExecutionEvidence.verifySignature(c, evidence, anchoredTimeMs);
     }
-    if (p==null && alg.equals("ES256")) {
+    if (p==null && (alg.equals("ES256") || dual)) {
       if (!present(c.signerPublicKey())) return result("not_checked", "Signer public key is missing.");
-      return Dewp.verifyEmbeddedSignature(c) ? result("verified", "Signature valid under embedded key; signer identity is not established.") : result("invalid", "Signature does not verify.");
+      boolean embeddedOk = dual
+          ? DualSignature.verify(c.signerPublicKey(), c.signedPayload(), c.signature())
+          : Dewp.verifyEmbeddedSignature(c);
+      return embeddedOk ? result("verified", "Signature valid under embedded key; signer identity is not established.") : result("invalid", "Signature does not verify.");
     }
     List<String> keys=p!=null && p.trustedSigners()!=null && c.signerDid()!=null ? p.trustedSigners().get(c.signerDid()) : null;
     if (keys==null || keys.isEmpty() || keys.stream().anyMatch(k->!present(k))) return result("not_checked", "No caller-trusted key for this signer.");
@@ -49,7 +55,9 @@ public final class AuditSignatures {
     if (alg.equals("WEBAUTHN") && (!w.path("authenticatorData").isTextual() || !present(w.path("authenticatorData").asText()) || !w.path("clientDataJSON").isTextual() || !present(w.path("clientDataJSON").asText()))) return result("not_checked", "WebAuthn authenticatorData or clientDataJSON is missing.");
     for (String key:keys) try {
       boolean valid;
-      if (alg.equals("ES256")) valid=Ecdsa.verifySignature(Ecdsa.parseSpkiP256(Base64.getDecoder().decode(key)), c.signedPayload().getBytes(StandardCharsets.UTF_8), Base64.getDecoder().decode(c.signature()));
+      // ADR 032: a dual leaf verifies from the Core preimage (`signedPayload` gives M), both halves.
+      if (dual) valid=DualSignature.verify(key, c.signedPayload(), c.signature());
+      else if (alg.equals("ES256")) valid=Ecdsa.verifySignature(Ecdsa.parseSpkiP256(Base64.getDecoder().decode(key)), c.signedPayload().getBytes(StandardCharsets.UTF_8), Base64.getDecoder().decode(c.signature()));
       else {
         var witness=new ApprovalWitness(c.signerDid(),key,c.signature(),alg,w.path("authenticatorData").asText(),w.path("clientDataJSON").asText());
         var receipt=new ApprovalReceipt(c.signedPayload(),null,null,null,null,null,null,null,null,null,null,null,null,null);

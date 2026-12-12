@@ -12,7 +12,7 @@ Java 17 or newer. One declared runtime dependency — `jackson-databind`, for JS
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-verify</artifactId>
-  <version>2.4.1</version>
+  <version>2.5.0</version>
 </dependency>
 ```
 
@@ -104,6 +104,12 @@ VerifyOptions opts = VerifyOptions.builder()
 ```
 
 `requireUserVerification` defaults to true (demands the User-Verified flag); set it to `false` to accept mere user presence (`verifyPlatformReceipt` ignores it: DIV §5c.3 requires user verification unconditionally). Policy `AUTO_APPROVED` receipts carry no human signature and fail closed unless you opt in with `allowAutoApproved(true)`.
+
+## Hybrid ES256+ML-DSA-65 witnesses (ADR 032)
+
+A witness with `sigAlg` `ES256+ML-DSA-65` (DIV §4.4.2a) is verified as a dual signature — ECDSA P-256 and pure ML-DSA-65 (FIPS 204, empty context) over one tagged message, both required — or refused; it is never retried as plain ES256, and a trusted dual key never verifies a plain ES256 witness. A signed `requirePostQuantum: true` counts only such witnesses. DEWP leaves with that `sigAlg`, `ML-DSA-65` anchors and the anchor policy's `requiredAlgorithms` are supported too.
+
+ML-DSA-65 comes from the JDK on Java 24 or newer. On Java 17 or 21, add BouncyCastle yourself if you need it (`org.bouncycastle:bcprov-jdk18on`, 1.79 or newer); it is found on the classpath and used without being registered as a global provider. With neither, this library refuses dual witnesses and ML-DSA-65 anchors as unsupported, and reports dual DEWP leaves as `not_checked` — it never skips or counts them. `MlDsa.supported()` tells you which case you are in.
 
 ## Offline approvals and delegations
 

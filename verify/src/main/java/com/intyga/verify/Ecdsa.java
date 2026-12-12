@@ -40,6 +40,10 @@ final class Ecdsa {
 
   /** Parses a DER SPKI public key and pins the curve: an ES256 label must not be honoured by a key on some other curve. */
   static ECPublicKey parseSpkiP256(byte[] der) throws Refusal {
+    // Exact SPKI (ADR 032): JDK 17's EC KeyFactory tolerates TRAILING bytes after the SPKI, which
+    // would let a 2065-byte dual key import as its P-256 component — and a trusted dual key must never
+    // verify a plain ES256 witness. The outer SEQUENCE length must account for every byte.
+    if (!exactDerSequence(der)) throw new Refusal("failed to parse SPKI public key");
     PublicKey pub;
     try {
       pub = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(der));
@@ -52,7 +56,28 @@ final class Ecdsa {
     if (!isP256(ec.getParams())) {
       throw new Refusal("signerPublicKey is not a P-256 key");
     }
+    // On-curve, checked here rather than trusted to the provider (invalid-curve attacks).
+    publicKeyFromCoordinates(ec.getW().getAffineX(), ec.getW().getAffineY());
     return ec;
+  }
+
+  /** A DER SEQUENCE whose definite length covers exactly the whole input (no trailing bytes). */
+  static boolean exactDerSequence(byte[] der) {
+    if (der == null || der.length < 2 || (der[0] & 0xff) != 0x30) return false;
+    int first = der[1] & 0xff;
+    long len;
+    int header;
+    if (first < 0x80) {
+      len = first;
+      header = 2;
+    } else {
+      int n = first & 0x7f;
+      if (n < 1 || n > 3 || der.length < 2 + n) return false;
+      len = 0;
+      for (int i = 0; i < n; i++) len = len * 256 + (der[2 + i] & 0xff);
+      header = 2 + n;
+    }
+    return header + len == der.length;
   }
 
   private static boolean isP256(ECParameterSpec spec) {

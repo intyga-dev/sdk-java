@@ -41,6 +41,9 @@ public final class ApprovalPolicy {
     /** DIV §4.3.2 "Enrolled approver devices". Absent means false. */
     default boolean requireEnrolledDevice() { return false; }
 
+    /** ADR 032: only an {@code ES256+ML-DSA-65} witness counts. Absent means false. */
+    default boolean requirePostQuantum() { return false; }
+
     boolean requireAttestedRequester();
 
     List<String> allowedIssuers();
@@ -142,6 +145,9 @@ public final class ApprovalPolicy {
     if (other.requireEnrolledDevice() && !selected.requireEnrolledDevice()) {
       lost.add("requireEnrolledDevice");
     }
+    if (other.requirePostQuantum() && !selected.requirePostQuantum()) {
+      lost.add("requirePostQuantum");
+    }
     if (narrowsAllowlist(selected.allowedAaguids(), other.allowedAaguids())) {
       lost.add("allowedAaguids");
     }
@@ -168,6 +174,7 @@ public final class ApprovalPolicy {
           || selected.requiredApprovals() != other.requiredApprovals()
           || selected.requireHardwareKey() != other.requireHardwareKey()
           || selected.requireEnrolledDevice() != other.requireEnrolledDevice()
+          || selected.requirePostQuantum() != other.requirePostQuantum()
           || selected.requesterCannotApprove() != other.requesterCannotApprove()
           || !sameSet(selected.excludedSignerDids(), other.excludedSignerDids())
           || selected.requireAttestedRequester() != other.requireAttestedRequester()

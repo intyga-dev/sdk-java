@@ -21,6 +21,10 @@ import java.util.List;
  * only when {@code TRUE}, as the literal {@code true}. A receipt carrying any other value binds as
  * {@code FALSE} and is refused as malformed; a builder given {@code FALSE} omits the field. It is
  * defined for ordinary intents only, never with a hardware requirement.
+ *
+ * <p>{@code requirePostQuantum} (ADR 032, DIV §4.3.2 "Post-quantum witnesses") has exactly the same
+ * shape: absent is {@code null}, only the literal {@code true} is signed, any other present value binds
+ * as {@code FALSE} and is refused. Under it only an {@code ES256+ML-DSA-65} witness counts.
  */
 public record ApprovalRequirement(
     int requiredApprovals,
@@ -32,13 +36,24 @@ public record ApprovalRequirement(
     @JsonDeserialize(using = NullIsMalformed.DidList.class) List<String> excludedSignerDids,
     // Absent → null, true → TRUE, any other present value → FALSE (malformed): see NullIsMalformed.
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    @JsonDeserialize(using = NullIsMalformed.EnrolledDevice.class) Boolean requireEnrolledDevice) {
+    @JsonDeserialize(using = NullIsMalformed.EnrolledDevice.class) Boolean requireEnrolledDevice,
+    // ADR 032: the same true-only binding as requireEnrolledDevice.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonDeserialize(using = NullIsMalformed.TrueOnly.class) Boolean requirePostQuantum) {
+
+  /** Source-compatible constructor for callers predating {@code requirePostQuantum}. */
+  public ApprovalRequirement(int requiredApprovals, boolean requireHardwareKey,
+      List<String> allowedAaguids, boolean requesterCannotApprove, String signerClass,
+      List<String> excludedSignerDids, Boolean requireEnrolledDevice) {
+    this(requiredApprovals, requireHardwareKey, allowedAaguids, requesterCannotApprove,
+        signerClass, excludedSignerDids, requireEnrolledDevice, null);
+  }
 
   /** Source-compatible constructor for pre-extension callers. */
   public ApprovalRequirement(int requiredApprovals, boolean requireHardwareKey,
       List<String> allowedAaguids, boolean requesterCannotApprove, String signerClass) {
     this(requiredApprovals, requireHardwareKey, allowedAaguids, requesterCannotApprove,
-        signerClass, null, null);
+        signerClass, null, null, null);
   }
 
   /** Source-compatible constructor for callers predating {@code requireEnrolledDevice}. */
@@ -46,7 +61,7 @@ public record ApprovalRequirement(
       List<String> allowedAaguids, boolean requesterCannotApprove, String signerClass,
       List<String> excludedSignerDids) {
     this(requiredApprovals, requireHardwareKey, allowedAaguids, requesterCannotApprove,
-        signerClass, excludedSignerDids, null);
+        signerClass, excludedSignerDids, null, null);
   }
 
   /**
@@ -60,5 +75,16 @@ public record ApprovalRequirement(
   /** Whether the requirement demands an enrolled approver device ({@code requireEnrolledDevice} is TRUE). */
   public boolean requiresEnrolledDevice() {
     return Boolean.TRUE.equals(requireEnrolledDevice);
+  }
+
+  /** Whether the requirement demands a post-quantum ({@code ES256+ML-DSA-65}) witness (ADR 032). */
+  public boolean requiresPostQuantum() {
+    return Boolean.TRUE.equals(requirePostQuantum);
+  }
+
+  /** This requirement with {@code requirePostQuantum} set (TRUE), or omitted (null / FALSE). */
+  public ApprovalRequirement withRequirePostQuantum(Boolean value) {
+    return new ApprovalRequirement(requiredApprovals, requireHardwareKey, allowedAaguids,
+        requesterCannotApprove, signerClass, excludedSignerDids, requireEnrolledDevice, value);
   }
 }

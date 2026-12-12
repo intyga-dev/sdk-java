@@ -3,6 +3,37 @@
 All notable changes to `com.intyga:intyga-verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.5.0]
+
+- ADR 032 hybrid post-quantum witnesses (DIV 1.4.0 §4.4.2a, DEWP 1.2.0; specification edition 1.5.0). The `sigAlg` `ES256+ML-DSA-65` is recognised
+  and verified as a dual signature or refused, never retried as ES256: `M = "INTYGA-DUAL-SIG-V1:ES256+ML-DSA-65" ‖ 0x00 ‖ UTF-8(payload)`,
+  a 2065-byte key (P-256 SPKI ‖ ML-DSA-65 SPKI, both prefixes and the point checked) and a 3373-byte
+  signature (P1363 r ‖ s ‖ ML-DSA-65), both halves required. New public `DualSignature` and `MlDsa`.
+- ML-DSA-65 comes from the JDK on 24+ (JEP 497) or, on 17/21, from BouncyCastle `bcprov-jdk18on`
+  (1.79+) when the application puts it on the classpath — loaded reflectively, never registered
+  globally, never a transitive dependency. With neither, every dual witness is refused with "ES256+ML-DSA-65
+  is unsupported: …", a dual DEWP leaf is `not_checked` with that reason, and ML-DSA-65 anchors and a
+  `ML-DSA-65` `requiredAlgorithms` entry refuse: never skipped, never counted.
+- `ApprovalRequirement` gains `Boolean requirePostQuantum` (strict true-only binding, like
+  `requireEnrolledDevice`; existing constructors unchanged). Builders sign it only as `true`, only on
+  ordinary intents and never with a hardware requirement; verifiers refuse it elsewhere (DIV §5 step
+  3f, after 3e, before the 3d floor) and, under it, count only `ES256+ML-DSA-65` witnesses.
+  `RequirementFloor` gains `requirePostQuantum` (also read by `fromJson`).
+- Key identity: a trusted dual key never verifies a plain ES256 witness (the SPKI parser now refuses
+  trailing bytes, which JDK 17's EC `KeyFactory` accepted, and checks the point is on the curve);
+  quorum and §4.4.6 aliasing treat a dual key and its P-256 component as one key
+  (`Verify.signingKeyAliasIdentity`); enrolled-device matching is exact.
+- DEWP: dual leaves verify from `signedPayload` (embedded or caller-trusted key); anchor `algorithm`
+  `ML-DSA-65` (pure, empty context, raw 32-byte digest, exact 1974-byte SPKI, 3309-byte signature);
+  `AnchorPolicy.requiredAlgorithms` (only counted SELF anchors satisfy an entry; malformed and unknown
+  entries refuse; the quorum shortfall reason wins).
+- Pinned by the shared `postQuantum` section of `verifier-parity-vectors.json` and the two new
+  `canonical-vectors.json` intents.
+- Compatibility: verifiers before 2.5.0 refuse dual witnesses and report dual DEWP leaves as
+  `not_checked`, which fails `requireSignatures`. Upgrade before relying on receipts or bundles that
+  carry them. The published runtime dependencies are unchanged: BouncyCastle appears only as a
+  `provided`, optional dependency in a build profile and is never resolved transitively.
+
 ## [2.4.1]
 
 - Depends on `com.fasterxml.jackson.core:jackson-databind` 2.23.0 (was 2.22.4). No change to this

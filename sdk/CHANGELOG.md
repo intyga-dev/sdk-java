@@ -3,6 +3,41 @@
 All notable changes to `com.intyga:intyga-sdk` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.4.0]
+
+- **Refused redemption now names its cause.** `GatewayRefusedException.refusal()` returns the closed
+  code the gateway sends in the `x-intyga-refusal` response header
+  (`IntygaClient.AUTHORIZATION_REFUSALS`: `already_used`, `action_mismatch`, `expired`,
+  `standing_lost`, `withdrawn`, …), or `null` for a value outside the list or a header sent more than
+  once. A refused `consume` threw before and still throws; `ConsumeResult.reason` is never populated
+  by the gateway.
+- **`withdraw(nonce, reason)`** — the requester takes a `PENDING` or `APPROVED` challenge back before
+  it is redeemed (`not_needed`, `execution_refused` or `superseded`; any other reason throws
+  `IllegalArgumentException` before a request is made). The gateway refuses any later `consume` and
+  the ledger records the withdrawal. It is the requester's statement, not the approver changing
+  their mind, and it does not reach a receipt already fetched: that still verifies offline until its
+  signed expiry.
+- `ApprovalStatus.WITHDRAWN`: terminal, never authorizing. It used to fail the status parse, so a
+  withdrawn challenge would have surfaced as a bad status response instead of a refusal.
+- Contract shared with the TypeScript, Python, Go and Rust SDKs:
+  `authorization-refusal-vectors.json`.
+- ADR 032 (DIV 1.4.0 §5a.4): `TrustBundle.verify` accepts `v: 3` exactly when some policy entry carries
+  `requirePostQuantum: true` (version 3 admits `requireEnrolledDevice` too; a version 1 or 2 entry
+  carrying it is invalid policy). `requirementFor` carries the flag; `createOfflineChallenge` refuses
+  it ("… requires a post-quantum witness, which an offline approval cannot require …").
+- Optional ML-DSA-65 co-signature: `TrustBundle.verify(jws, jwk, asOf, pqSignature, gatewayPqJwk)` and
+  the `trust-bundle-pq.jws` / `gateway-pq-key.jwk.json` files. A pinned AKP key makes the co-signature
+  mandatory and it is checked after RS256; the co-signature file alone is ignored. Shared `PQ_*`
+  refusal texts.
+- Dual offline signing keys (`DualOfflineKey`): a PEM with exactly two PKCS#8 blocks, P-256 first,
+  ML-DSA-65 written seed-only (RFC 9881); signs `ES256+ML-DSA-65` witnesses, never plain ES256.
+  `OfflineApproval.offlineSigningKeyProof` gives the registration proof of possession. An
+  `openssl ecparam -genkey` file (`EC PARAMETERS` + `EC PRIVATE KEY`) stays a single P-256 key.
+- Needs ML-DSA-65 from the JDK (24+) or BouncyCastle on the classpath (17/21); otherwise dual keys
+  and a pinned PQ key are refused as unsupported.
+- Depends on `com.intyga:intyga-verify` 2.5.0 (`ES256+ML-DSA-65` witnesses, `requirePostQuantum`,
+  `ML-DSA-65` anchors; see its changelog).
+
 ## [2.3.2]
 
 - Bundles `com.intyga:intyga-verify` 2.4.1 and depends on `jackson-databind` 2.23.0 (was 2.22.4).

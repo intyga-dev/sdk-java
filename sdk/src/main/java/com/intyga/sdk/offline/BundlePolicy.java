@@ -19,6 +19,7 @@ public final class BundlePolicy implements ApprovalPolicy.Rule {
   private final List<String> allowedAaguids;
   private final boolean requesterCannotApprove;
   private final boolean requireEnrolledDevice;
+  private final boolean requirePostQuantum;
   private final List<String> excludedSignerDids;
   private final boolean requireAttestedRequester;
   private final List<String> allowedIssuers;
@@ -46,6 +47,7 @@ public final class BundlePolicy implements ApprovalPolicy.Rule {
     this.allowedAaguids = Js.strings(n.get("allowedAaguids"));
     this.requesterCannotApprove = bool(n.get("requesterCannotApprove"));
     this.requireEnrolledDevice = bool(n.get("requireEnrolledDevice"));
+    this.requirePostQuantum = bool(n.get("requirePostQuantum"));
     this.excludedSignerDids = n.has("excludedSignerDids") ? Js.strings(n.get("excludedSignerDids")) : null;
     this.requireAttestedRequester = bool(n.get("requireAttestedRequester"));
     this.allowedIssuers = Js.strings(n.get("allowedIssuers"));
@@ -100,8 +102,19 @@ public final class BundlePolicy implements ApprovalPolicy.Rule {
     // DIV §5a.4: version 2 admits `requireEnrolledDevice: true` and nothing else under that key; a
     // version 1 bundle never carries it, so an older reader cannot meet it read as weaker.
     JsonNode device = p.get("requireEnrolledDevice");
-    if (device != null && (version != 2 || !device.isBoolean() || !device.booleanValue())) {
+    if (device != null && ((version != 2 && version != 3) || !device.isBoolean() || !device.booleanValue())) {
       return false;
+    }
+    // ADR 032: version 3 only, only `true`, and never with a hardware requirement no dual witness meets.
+    JsonNode pq = p.get("requirePostQuantum");
+    if (pq != null) {
+      JsonNode hardware = p.get("requireHardwareKey");
+      JsonNode aaguids = p.get("allowedAaguids");
+      if (version != 3 || !pq.isBoolean() || !pq.booleanValue()
+          || (hardware != null && hardware.isBoolean() && hardware.booleanValue())
+          || (aaguids != null && aaguids.isArray() && aaguids.size() > 0)) {
+        return false;
+      }
     }
     JsonNode pattern = p.get("actionPattern");
     if (!Js.isString(pattern)
@@ -214,6 +227,15 @@ public final class BundlePolicy implements ApprovalPolicy.Rule {
   @Override
   public boolean requireEnrolledDevice() {
     return requireEnrolledDevice;
+  }
+
+  /**
+   * ADR 032 / DIV §5a.4: true only in a version 3 bundle whose entry sets it. No offline challenge
+   * can be created under such a rule — an offline approval cannot require a post-quantum witness.
+   */
+  @Override
+  public boolean requirePostQuantum() {
+    return requirePostQuantum;
   }
 
   @Override

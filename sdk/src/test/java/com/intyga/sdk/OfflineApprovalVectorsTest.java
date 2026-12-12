@@ -19,6 +19,7 @@ import com.intyga.sdk.offline.ChallengeRequest;
 import com.intyga.sdk.offline.ChallengeResult;
 import com.intyga.sdk.offline.DecodedChallenge;
 import com.intyga.sdk.offline.DecodedChallengeResult;
+import com.intyga.sdk.offline.DualOfflineKey;
 import com.intyga.sdk.offline.OfflineAction;
 import com.intyga.sdk.offline.OfflineApproval;
 import com.intyga.sdk.offline.OfflineApprovalOptions;
@@ -34,6 +35,8 @@ import com.intyga.sdk.offline.TrustBundleResult;
 import com.intyga.verify.ApprovalRequirement;
 import com.intyga.verify.ApprovalWitness;
 import com.intyga.verify.Canonical;
+import com.intyga.verify.DualSignature;
+import com.intyga.verify.MlDsa;
 import com.intyga.verify.RequesterAttestation;
 import com.intyga.verify.RequesterIdentity;
 import com.intyga.verify.VerifiedDelegation;
@@ -116,6 +119,20 @@ class OfflineApprovalVectorsTest {
       return KeyFactory.getInstance("EC").generatePrivate(new ECPrivateKeySpec(d, P256));
     } catch (Exception e) {
       throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * A {@code dualKeys} entry (ADR 032): the P-256 half from {@code p256Seed} by the rule above, the
+   * ML-DSA-65 half by FIPS 204 KeyGen from ξ = SHA-256(UTF-8(mlDsaSeed)).
+   */
+  static DualOfflineKey dualKey(String id) {
+    JsonNode k = V.get("dualKeys").get(id);
+    try {
+      return DualOfflineKey.of(keyFromSeed(k.get("p256Seed").textValue()), MessageDigest.getInstance("SHA-256")
+          .digest(k.get("mlDsaSeed").textValue().getBytes(StandardCharsets.UTF_8)));
+    } catch (Exception e) {
+      throw new IllegalStateException(id + ": " + e.getMessage(), e);
     }
   }
 
@@ -236,6 +253,13 @@ class OfflineApprovalVectorsTest {
     }
   }
 
+  /** The refusal message a key load throws (the dual-key helpers wrap it in IllegalStateException). */
+  static String assertThrowsRefusal(org.junit.jupiter.api.function.Executable load) {
+    Throwable t = org.junit.jupiter.api.Assertions.assertThrows(Throwable.class, load);
+    while (t.getCause() != null && !(t instanceof com.intyga.sdk.offline.P256.KeyRefusal)) t = t.getCause();
+    return t.getMessage();
+  }
+
   static Instant at(JsonNode c) {
     return Instant.parse(c.get("asOf").textValue());
   }
@@ -295,6 +319,10 @@ class OfflineApprovalVectorsTest {
       if (p.requireEnrolledDevice()) {
         pn.put("requireEnrolledDevice", true);
       }
+      // Only ever true, and only in a version 3 bundle (ADR 032).
+      if (p.requirePostQuantum()) {
+        pn.put("requirePostQuantum", true);
+      }
       if (p.selectionRank() != null) {
         pn.put("selectionRank", p.selectionRank());
       }
@@ -320,7 +348,8 @@ class OfflineApprovalVectorsTest {
         n.get("signerClass").textValue(),
         n.has("excludedSignerDids") ? strings(n.get("excludedSignerDids")) : null,
         // Absent stays null (the field is not signed); present is the signed value.
-        n.has("requireEnrolledDevice") ? Boolean.valueOf(n.get("requireEnrolledDevice").booleanValue()) : null);
+        n.has("requireEnrolledDevice") ? Boolean.valueOf(n.get("requireEnrolledDevice").booleanValue()) : null,
+        n.has("requirePostQuantum") ? Boolean.valueOf(n.get("requirePostQuantum").booleanValue()) : null);
   }
 
   static RequesterIdentity requesterOf(JsonNode n) {
@@ -370,11 +399,45 @@ class OfflineApprovalVectorsTest {
     assertTrue(checked > 0);
   }
 
+  @Test
+  void derivesEveryDualKeyFromItsSeeds() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(MlDsa.supported(), "no ML-DSA-65 provider on this runtime");
+    assertNotNull(V.get("dualKeyDerivation"));
+    int checked = 0;
+    for (Iterator<Map.Entry<String, JsonNode>> it = V.get("dualKeys").fields(); it.hasNext(); checked++) {
+      Map.Entry<String, JsonNode> e = it.next();
+      DualOfflineKey key = dualKey(e.getKey());
+      assertEquals(e.getValue().get("publicKey").textValue(), key.publicKey(), e.getKey());
+      // The key file round-trips through the seed-only PEM every SDK writes.
+      try {
+        assertEquals(key.publicKey(), DualOfflineKey.parsePem(key.toPem()).publicKey(), e.getKey());
+      } catch (Exception ex) {
+        fail(e.getKey() + ": " + ex.getMessage());
+      }
+    }
+    assertTrue(checked > 0);
+  }
+
+  /** ADR 032 on a runtime without ML-DSA-65: the reason a pinned PQ key yields once RS256 passes. */
+  private static boolean pqUnsupportedRewrite(JsonNode c) {
+    return !MlDsa.supported() && c.has("gatewayPqJwk")
+        && !"trust bundle signature does not verify against the pinned gateway key".equals(c.path("reason").asText());
+  }
+
   @TestFactory
   Stream<DynamicNode> trustBundle() {
     return cases("trustBundle").map(c -> DynamicTest.dynamicTest(name(c), () -> {
       JsonNode jwk = c.hasNonNull("gatewayJwk") ? c.get("gatewayJwk") : V.get("gatewayJwk");
-      TrustBundleResult r = TrustBundle.verify(c.get("jws").textValue(), jwk, at(c));
+      // Harness input (ADR 032): pqSignature and gatewayPqJwk, the PQ pin present exactly when gatewayPqJwk is.
+      TrustBundleResult r = TrustBundle.verify(c.get("jws").textValue(), jwk, at(c),
+          c.has("pqSignature") ? c.get("pqSignature").textValue() : null,
+          c.has("gatewayPqJwk") ? c.get("gatewayPqJwk") : null);
+      if (pqUnsupportedRewrite(c)) {
+        // No ML-DSA-65: a pinned PQ key refuses the bundle, whatever the co-signature.
+        assertFalse(r.ok(), name(c));
+        assertEquals(TrustBundle.PQ_UNSUPPORTED_REASON, r.reason(), name(c));
+        return;
+      }
       assertEquals(c.get("ok").booleanValue(), r.ok(), name(c) + ": " + r.reason());
       if (r.ok()) {
         assertJsonEquals(c.get("bundle"), bundleToJson(r.bundle()), name(c));
@@ -627,6 +690,30 @@ class OfflineApprovalVectorsTest {
   Stream<DynamicNode> signChallenge() {
     return cases("signChallenge").map(c -> DynamicTest.dynamicTest(name(c), () -> {
       JsonNode signer = c.get("signer");
+      if (signer.has("dualKey")) {
+        // ADR 032: a dual offline key signs a dual witness that verifies as a §4.4.2a dual signature.
+        if (!MlDsa.supported()) {
+          assertEquals(DualOfflineKey.UNSUPPORTED_REASON, assertThrowsRefusal(() -> dualKey(signer.get("dualKey").textValue())), name(c));
+          return;
+        }
+        SignResult r = OfflineApproval.signChallengeEnvelope(c.get("envelope").textValue(),
+            dualKey(signer.get("dualKey").textValue()), c.get("signerDid").textValue(), at(c));
+        assertEquals(c.get("ok").booleanValue(), r.ok(), name(c) + ": " + r.reason());
+        ApprovalWitness w = OfflineApproval.decodeSignatureEnvelope(r.envelope()).witness();
+        JsonNode e = c.get("expect");
+        assertEquals(e.get("signerDid").textValue(), w.signerDid(), name(c));
+        assertEquals(e.get("signerPublicKey").textValue(), w.signerPublicKey(), name(c));
+        assertEquals(e.get("sigAlg").textValue(), w.sigAlg(), name(c));
+        String payload = OfflineApproval.decodeChallengeEnvelope(c.get("envelope").textValue()).challenge().canonicalPayload();
+        assertTrue(DualSignature.verify(e.get("signerPublicKey").textValue(), payload, w.signature()), name(c));
+        // The same key as a PEM file, through the bytes overload, signs the same kind of witness.
+        SignResult viaFile = OfflineApproval.signChallengeEnvelope(c.get("envelope").textValue(),
+            dualKey(signer.get("dualKey").textValue()).toPem().getBytes(StandardCharsets.UTF_8),
+            c.get("signerDid").textValue(), at(c));
+        assertTrue(viaFile.ok(), name(c) + ": " + viaFile.reason());
+        assertEquals(DualSignature.DUAL_SIG_ALG, OfflineApproval.decodeSignatureEnvelope(viaFile.envelope()).witness().sigAlg());
+        return;
+      }
       PrivateKey key = keyFromSeed(keyOf(signer.get("person").textValue(), signer.get("key").textValue()).get("seed").textValue());
       SignResult r = OfflineApproval.signChallengeEnvelope(
           c.get("envelope").textValue(), key, c.get("signerDid").textValue(), at(c));
@@ -651,7 +738,28 @@ class OfflineApprovalVectorsTest {
     return cases("offlineApproval").map(c -> DynamicTest.dynamicTest(name(c), () -> {
       Path dir = Files.createTempDirectory(scratch, "case-");
       Files.writeString(dir.resolve("trust-bundle.jws"), c.path("bundleJws").asText(V.get("bundleJws").textValue()));
-      Files.writeString(dir.resolve("gateway-key.jwk.json"), JSON.writeValueAsString(V.get("gatewayJwk")));
+      // Harness input (ADR 032): a case's own gatewayJwk, and the PQ co-signature and pinned key files.
+      Files.writeString(dir.resolve("gateway-key.jwk.json"),
+          JSON.writeValueAsString(c.hasNonNull("gatewayJwk") ? c.get("gatewayJwk") : V.get("gatewayJwk")));
+      if (c.has("pqSignature")) Files.writeString(dir.resolve("trust-bundle-pq.jws"), c.get("pqSignature").textValue());
+      if (c.has("gatewayPqJwk")) Files.writeString(dir.resolve("gateway-pq-key.jwk.json"), JSON.writeValueAsString(c.get("gatewayPqJwk")));
+      boolean dualSigners = false;
+      for (JsonNode s : c.get("signers")) dualSigners |= s.has("dualKey");
+      if (!MlDsa.supported() && (dualSigners || c.has("gatewayPqJwk"))) {
+        // No ML-DSA-65: a pinned PQ key refuses the bundle, and a dual key cannot be loaded at all.
+        if (c.has("gatewayPqJwk")) {
+          OfflineApprovalResult r = OfflineApproval.useOfflineApproval(new OfflineAction(
+              c.get("action").get("target").textValue(), c.get("action").get("actionType").textValue(),
+              c.get("action").get("display").textValue(), map(c.get("action").get("params"))),
+              OfflineApprovalOptions.builder().bundleDir(dir).requesterDid(V.get("requesterDid").textValue())
+                  .asOf(at(c)).collectSignatures(ch -> List.of()).build());
+          assertFalse(r.ok(), name(c));
+          assertEquals(TrustBundle.PQ_UNSUPPORTED_REASON, r.reason(), name(c));
+        } else {
+          assertEquals(DualOfflineKey.UNSUPPORTED_REASON, assertThrowsRefusal(() -> dualKey("alice-offline-dual")), name(c));
+        }
+        return;
+      }
       Path delegationDir = null;
       if (c.hasNonNull("delegation") || c.path("delegationArtifacts").isArray()) {
         String delegation = c.path("delegation").asText();
@@ -682,6 +790,18 @@ class OfflineApprovalVectorsTest {
             for (JsonNode s : c.get("signers")) {
               if (s.has("raw")) {
                 out.add(s.get("raw").textValue());
+                continue;
+              }
+              if (s.has("dualKey")) {
+                // ADR 032: a dual witness under the key's DID, signed with the dual key.
+                DualOfflineKey dk = dualKey(s.get("dualKey").textValue());
+                try {
+                  out.add(OfflineApproval.encodeSignatureEnvelope(new ApprovalWitness(
+                      V.get("dualKeys").get(s.get("dualKey").textValue()).get("did").textValue(),
+                      dk.publicKey(), dk.sign(challenge.canonicalPayload()), DualSignature.DUAL_SIG_ALG, null, null)));
+                } catch (java.security.GeneralSecurityException e) {
+                  throw new IllegalStateException(e);
+                }
                 continue;
               }
               String who = s.get("person").textValue();

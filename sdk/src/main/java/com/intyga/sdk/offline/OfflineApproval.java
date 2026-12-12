@@ -8,6 +8,7 @@ import com.intyga.verify.ApprovalRequirement;
 import com.intyga.verify.ApprovalWitness;
 import com.intyga.verify.Canonical;
 import com.intyga.verify.DelegationVerification;
+import com.intyga.verify.DualSignature;
 import com.intyga.verify.Div;
 import com.intyga.verify.Expected;
 import com.intyga.verify.RequesterAttestation;
@@ -28,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -143,6 +145,12 @@ public final class OfflineApproval {
     if (resolved.requirement().requiresEnrolledDevice()) {
       return ChallengeResult.refuse("\"" + req.actionType() + "\" requires an enrolled approver device,"
           + " which cannot sign offline — this action cannot be approved out of band (DIV §5a.3)");
+    }
+    // ADR 032: requirePostQuantum is defined for ordinary intents only, so no offline payload can carry
+    // it — and dropping it would sign a weaker policy than the rule's.
+    if (resolved.requirement().requiresPostQuantum()) {
+      return ChallengeResult.refuse("\"" + req.actionType() + "\" requires a post-quantum witness, which an"
+          + " offline approval cannot require — this action cannot be approved out of band (DIV §5a.3)");
     }
 
     if (!req.windowIsWhole()) {
@@ -427,19 +435,23 @@ public final class OfflineApproval {
     // payload and `false` is never emitted, as in the reference. A non-boolean cannot be
     // canonicalized at all ("requireEnrolledDevice must be a boolean" in the reference).
     JsonNode device = n.get("requireEnrolledDevice");
+    // ADR 032: the same for requirePostQuantum.
+    JsonNode postQuantum = n.get("requirePostQuantum");
     if (quorum == null || !quorum.canConvertToInt() || !Js.isInteger(quorum)
         || hardware == null || !hardware.isBoolean()
         || fourEyes == null || !fourEyes.isBoolean()
         || !Js.isStringArray(aaguids, false)
         || !Js.isString(signerClass)
         || (excluded != null && !Js.isStringArray(excluded, false))
-        || (device != null && !device.isBoolean())) {
+        || (device != null && !device.isBoolean())
+        || (postQuantum != null && !postQuantum.isBoolean())) {
       return null;
     }
     return new ApprovalRequirement(quorum.intValue(), hardware.booleanValue(), Js.strings(aaguids),
         fourEyes.booleanValue(), signerClass.textValue(),
         excluded == null ? null : Js.strings(excluded),
-        device == null ? null : Boolean.valueOf(device.booleanValue()));
+        device == null ? null : Boolean.valueOf(device.booleanValue()),
+        postQuantum == null ? null : Boolean.valueOf(postQuantum.booleanValue()));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -540,34 +552,61 @@ public final class OfflineApproval {
    * @param asOf overrides "now" for the expiry check; null means the current instant
    */
   public static SignResult signChallengeEnvelope(String envelope, PrivateKey privateKey, String signerDid, Instant asOf) {
-    return sign(envelope, () -> privateKey, null, signerDid, asOf);
+    return sign(envelope, () -> privateKey, null, null, signerDid, asOf);
+  }
+
+  /**
+   * Sign with a DUAL offline key (ADR 032): an {@code ES256+ML-DSA-65} dual witness under the
+   * 2065-byte dual public key, never plain ES256 with its P-256 half. Same checks as the ES256 path.
+   */
+  public static SignResult signChallengeEnvelope(String envelope, DualOfflineKey dualKey, String signerDid, Instant asOf) {
+    return sign(envelope, null, null, () -> {
+      if (dualKey == null) throw new P256.KeyRefusal(DualOfflineKey.PEM_REASON);
+      return dualKey;
+    }, signerDid, asOf);
   }
 
   /** As {@link #signChallengeEnvelope(String, PrivateKey, String, Instant)}, with the public key supplied. */
   public static SignResult signChallengeEnvelope(String envelope, KeyPair keyPair, String signerDid, Instant asOf) {
     return sign(envelope, () -> keyPair == null ? null : keyPair.getPrivate(),
-        keyPair == null ? null : keyPair.getPublic(), signerDid, asOf);
+        keyPair == null ? null : keyPair.getPublic(), null, signerDid, asOf);
   }
 
   /**
    * As {@link #signChallengeEnvelope(String, PrivateKey, String, Instant)}, from the bytes of a key
    * file: PEM when they contain a PEM header — PKCS#8 {@code PRIVATE KEY} or SEC1 {@code EC PRIVATE
    * KEY}, what {@code openssl ecparam -genkey} writes — otherwise DER PKCS#8, exactly how the
-   * reference reads {@code intyga sign}'s key file.
+   * reference reads {@code intyga sign}'s key file. PEM text with more than one block is a dual key
+   * file (ADR 032, {@link DualOfflineKey}) and signs a dual witness.
    */
   public static SignResult signChallengeEnvelope(String envelope, byte[] keyFile, String signerDid, Instant asOf) {
-    return sign(envelope, () -> P256.parse(keyFile), null, signerDid, asOf);
+    String text = keyFile == null ? null : new String(keyFile, StandardCharsets.UTF_8);
+    if (DualOfflineKey.isMultiBlockPem(text)) {
+      return sign(envelope, null, null, () -> DualOfflineKey.parsePem(text), signerDid, asOf);
+    }
+    return sign(envelope, () -> P256.parse(keyFile), null, null, signerDid, asOf);
   }
 
   /**
    * As {@link #signChallengeEnvelope(String, PrivateKey, String, Instant)}, from a PEM key: PKCS#8
-   * {@code PRIVATE KEY} or SEC1 {@code EC PRIVATE KEY}. Encrypted keys are refused.
+   * {@code PRIVATE KEY} or SEC1 {@code EC PRIVATE KEY}. Encrypted keys are refused. PEM text with more
+   * than one block is a dual key file (ADR 032, {@link DualOfflineKey}) and signs a dual witness.
    */
   public static SignResult signChallengeEnvelope(String envelope, String pemPrivateKey, String signerDid, Instant asOf) {
-    return sign(envelope, () -> P256.parsePem(pemPrivateKey), null, signerDid, asOf);
+    if (DualOfflineKey.isMultiBlockPem(pemPrivateKey)) {
+      return sign(envelope, null, null, () -> DualOfflineKey.parsePem(pemPrivateKey), signerDid, asOf);
+    }
+    return sign(envelope, () -> P256.parsePem(pemPrivateKey), null, null, signerDid, asOf);
   }
 
-  private static SignResult sign(String envelope, KeyLoader loader, PublicKey suppliedPublic, String signerDid, Instant asOf) {
+  /** Loads a dual key lazily, after the challenge checks, like {@link KeyLoader}. */
+  @FunctionalInterface
+  private interface DualLoader {
+    DualOfflineKey load() throws P256.KeyRefusal;
+  }
+
+  private static SignResult sign(String envelope, KeyLoader loader, PublicKey suppliedPublic, DualLoader dualLoader,
+      String signerDid, Instant asOf) {
     DecodedChallengeResult decoded = decodeChallengeEnvelope(envelope);
     if (!decoded.ok()) {
       return SignResult.refuse(decoded.reason());
@@ -587,6 +626,22 @@ public final class OfflineApproval {
     }
     if (signerDid == null || !signerDid.startsWith("did:")) {
       return SignResult.refuse("signerDid must be a DID");
+    }
+    if (dualLoader != null) {
+      DualOfflineKey dual;
+      try {
+        dual = dualLoader.load();
+      } catch (P256.KeyRefusal e) {
+        return SignResult.refuse(e.getMessage());
+      }
+      try {
+        return new SignResult(true, null,
+            encodeSignatureEnvelope(new ApprovalWitness(signerDid, dual.publicKey(),
+                dual.sign(challenge.canonicalPayload()), DualSignature.DUAL_SIG_ALG, null, null)),
+            challenge);
+      } catch (GeneralSecurityException e) {
+        return SignResult.refuse("could not sign with this key: " + e.getMessage());
+      }
     }
     PrivateKey key;
     try {
@@ -640,6 +695,48 @@ public final class OfflineApproval {
       byte[] probe = "intyga offline signing key".getBytes(StandardCharsets.UTF_8);
       return P256.spkiBase64(P256.derivePublicKey(key, probe, P256.sign(key, probe)));
     } catch (P256.KeyRefusal | GeneralSecurityException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
+  }
+
+  /** The proof-of-possession message an offline signing key signs at registration (DIV §5a). */
+  public static String offlineSigningKeyProofMessage(String did) {
+    return "intyga-offline-signing-key:v1:" + did;
+  }
+
+  /** An offline signing key's registration proof: the public key, the proof, and its algorithm. */
+  public record OfflineSigningKeyProof(String publicKey, String proof, String algorithm) {}
+
+  /**
+   * The registration proof of possession for an offline signing key (DIV §5a, ADR 032): for a dual
+   * key the base64 dual signature over the §4.4.2a-tagged proof message, for a P-256 key a base64
+   * DER ES256 signature (what {@code openssl dgst -sha256 -sign} prints).
+   *
+   * @param pemPrivateKey a single P-256 PEM key, or a dual key file (two PKCS#8 blocks)
+   * @throws IllegalArgumentException with the refusal reason when the key cannot be used
+   */
+  public static OfflineSigningKeyProof offlineSigningKeyProof(String pemPrivateKey, String did) {
+    try {
+      if (DualOfflineKey.isMultiBlockPem(pemPrivateKey)) {
+        return offlineSigningKeyProof(DualOfflineKey.parsePem(pemPrivateKey), did);
+      }
+      PrivateKey key = P256.requireP256(P256.parsePem(pemPrivateKey));
+      byte[] message = offlineSigningKeyProofMessage(did).getBytes(StandardCharsets.UTF_8);
+      Signature der = Signature.getInstance("SHA256withECDSA");
+      der.initSign(key);
+      der.update(message);
+      return new OfflineSigningKeyProof(signingPublicKey(key), Base64.getEncoder().encodeToString(der.sign()), "ES256");
+    } catch (P256.KeyRefusal | GeneralSecurityException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
+  }
+
+  /** As {@link #offlineSigningKeyProof(String, String)} for a dual key already loaded. */
+  public static OfflineSigningKeyProof offlineSigningKeyProof(DualOfflineKey key, String did) {
+    try {
+      return new OfflineSigningKeyProof(key.publicKey(), key.sign(offlineSigningKeyProofMessage(did)),
+          DualSignature.DUAL_SIG_ALG);
+    } catch (GeneralSecurityException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
   }
@@ -888,6 +985,8 @@ public final class OfflineApproval {
           // A delegation can never carry requireEnrolledDevice (DIV §4.3.2), so it can never be as
           // strict as an ordinary rule that demands an enrolled device.
           || ordinary.requiresEnrolledDevice()
+          // Nor requirePostQuantum (ADR 032), for the same reason.
+          || ordinary.requiresPostQuantum()
           || (ordinary.requesterCannotApprove() && !sealed.requesterCannotApprove())
           || (ordinary.excludedSignerDids() != null && (sealed.excludedSignerDids() == null
               || !sealed.excludedSignerDids().containsAll(ordinary.excludedSignerDids())))
@@ -904,7 +1003,8 @@ public final class OfflineApproval {
   /** The DIV §5 step 3d floor a bundle rule imposes on a signed requirement. */
   private static RequirementFloor floorOf(ApprovalRequirement rule) {
     return new RequirementFloor(rule.requiredApprovals(), rule.requesterCannotApprove(),
-        rule.requireHardwareKey(), rule.excludedSignerDids(), rule.requiresEnrolledDevice());
+        rule.requireHardwareKey(), rule.excludedSignerDids(), rule.requiresEnrolledDevice(),
+        rule.requiresPostQuantum());
   }
 
   // ---------------------------------------------------------------------------------------------

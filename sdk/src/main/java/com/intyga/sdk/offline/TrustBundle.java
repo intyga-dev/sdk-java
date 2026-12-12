@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.intyga.verify.ApprovalRequirement;
 import com.intyga.verify.ApproverTrustAnchor;
+import com.intyga.verify.MlDsa;
+import com.intyga.verify.Verify;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -51,6 +53,24 @@ public final class TrustBundle {
 
   static final String BUNDLE_FILE = "trust-bundle.jws";
   static final String KEY_FILE = "gateway-key.jwk.json";
+  static final String PQ_BUNDLE_FILE = "trust-bundle-pq.jws";
+  static final String PQ_KEY_FILE = "gateway-pq-key.jwk.json";
+
+  /** ADR 032 / DIV §5a.4 refusal texts for the {@code pqSignature} co-signature. Identical in every SDK. */
+  public static final String PQ_KEY_MALFORMED_REASON =
+      "pinned gateway ML-DSA-65 key must be a public JWK with kty \"AKP\", alg \"ML-DSA-65\" and a 1952-byte pub";
+  public static final String PQ_UNSUPPORTED_REASON =
+      "a gateway ML-DSA-65 key is pinned, but this runtime has no ML-DSA-65 support — refusing the bundle";
+  public static final String PQ_SIGNATURE_MISSING_REASON =
+      "trust bundle has no pqSignature, but a gateway ML-DSA-65 key is pinned";
+  public static final String PQ_SIGNATURE_MALFORMED_REASON = "trust bundle pqSignature is not a compact JWS";
+  public static final String PQ_SIGNATURE_HEADER_REASON = "trust bundle pqSignature header is not a JSON object";
+  public static final String PQ_SIGNATURE_PAYLOAD_REASON =
+      "trust bundle pqSignature covers a different payload than the RS256 signature";
+  public static final String PQ_SIGNATURE_INVALID_REASON =
+      "trust bundle pqSignature does not verify against the pinned gateway ML-DSA-65 key";
+
+  private static final java.util.regex.Pattern UNPADDED_BASE64URL = java.util.regex.Pattern.compile("[A-Za-z0-9_-]+");
 
   private static final long DAY_MS = 86_400_000L;
 
@@ -129,8 +149,9 @@ public final class TrustBundle {
   }
 
   /**
-   * 1 for a verified bundle, or 2 exactly when some policy entry carries {@code
-   * requireEnrolledDevice} (DIV §5a.4). Null when the payload's {@code v} is not a safe integer.
+   * For a verified bundle: 3 exactly when some policy entry carries {@code requirePostQuantum}
+   * (ADR 032); otherwise 2 exactly when some entry carries {@code requireEnrolledDevice}; otherwise 1
+   * (DIV §5a.4). Null when the payload's {@code v} is not a safe integer.
    */
   public Long v() {
     return v;
@@ -186,6 +207,19 @@ public final class TrustBundle {
    * @param asOf overrides "now" for the freshness check; null means the current instant
    */
   public static TrustBundleResult verify(String jws, JsonNode gatewayJwk, Instant asOf) {
+    return verify(jws, gatewayJwk, asOf, null, null);
+  }
+
+  /**
+   * As {@link #verify(String, JsonNode, Instant)}, with the ADR 032 ML-DSA-65 co-signature. When
+   * {@code gatewayPqJwk} — a PINNED gateway ML-DSA-65 key, JWK {@code kty} {@code AKP} — is non-null,
+   * {@code pqSignature} is REQUIRED and verified after RS256 has passed: header {@code alg} exactly
+   * {@code ML-DSA-65} ({@code kid} informational, never selects a key), payload segment byte-identical
+   * to the RS256 JWS's, pure ML-DSA-65 with an empty context over the co-signature's own JWS signing
+   * input (RFC 9964). With {@code gatewayPqJwk} null, {@code pqSignature} is ignored.
+   */
+  public static TrustBundleResult verify(String jws, JsonNode gatewayJwk, Instant asOf, String pqSignature,
+      JsonNode gatewayPqJwk) {
     if (jws == null) {
       return TrustBundleResult.refuse("trust bundle is not a compact JWS");
     }
@@ -241,6 +275,11 @@ public final class TrustBundle {
       return TrustBundleResult.refuse(
           "trust bundle signature does not verify against the pinned gateway key");
     }
+    // ADR 032: with a pinned ML-DSA-65 key the co-signature is required, after RS256 has passed.
+    if (gatewayPqJwk != null) {
+      String pqProblem = pqSignatureProblem(pqSignature, gatewayPqJwk, parts[1]);
+      if (pqProblem != null) return TrustBundleResult.refuse(pqProblem);
+    }
 
     byte[] payloadBytes = Base64Url.decodeStrict(parts[1]);
     JsonNode bundle = payloadBytes == null ? null : Js.parse(utf8(payloadBytes));
@@ -250,23 +289,29 @@ public final class TrustBundle {
     if (!bundle.isObject()) {
       return TrustBundleResult.refuse("invalid trust bundle payload");
     }
-    // DIV §5a.4: version 2 exists only to carry requireEnrolledDevice, so a version 2 bundle with no
-    // such entry is an unsupported version — one policy has one form, and the refusal (and its order)
-    // stays exactly what a version 1 reader reports for any unknown version.
+    // DIV §5a.4: version 2 exists only to carry requireEnrolledDevice and version 3 only to carry
+    // requirePostQuantum, so a version 2 bundle with no device entry (or with a post-quantum entry) and
+    // a version 3 bundle with no post-quantum entry are unsupported versions — one policy has one form,
+    // and the refusal (and its order) stays exactly what a version 1 reader reports for any unknown one.
     JsonNode rawPolicy = bundle.get("policy");
     boolean deviceRule = false;
+    boolean pqRule = false;
     if (rawPolicy != null && rawPolicy.isArray()) {
       for (JsonNode entry : rawPolicy) {
         JsonNode device = entry == null ? null : entry.get("requireEnrolledDevice");
         if (device != null && device.isBoolean() && device.booleanValue()) deviceRule = true;
+        JsonNode pq = entry == null ? null : entry.get("requirePostQuantum");
+        if (pq != null && pq.isBoolean() && pq.booleanValue()) pqRule = true;
       }
     }
     JsonNode version = bundle.get("v");
     boolean v2 = version != null && version.isNumber() && version.doubleValue() == 2d;
-    if (!TYPE.equals(Js.text(bundle.get("type"))) || !(Js.isNumberOne(version) || (v2 && deviceRule))) {
+    boolean v3 = version != null && version.isNumber() && version.doubleValue() == 3d;
+    if (!TYPE.equals(Js.text(bundle.get("type")))
+        || !(Js.isNumberOne(version) || (v2 && deviceRule && !pqRule) || (v3 && pqRule))) {
       return TrustBundleResult.refuse("unsupported trust bundle type or version");
     }
-    long bundleVersion = v2 ? 2 : 1;
+    long bundleVersion = v3 ? 3 : v2 ? 2 : 1;
     String tenantId = Js.text(bundle.get("tenantId"));
     if (tenantId == null || tenantId.isEmpty()) {
       return TrustBundleResult.refuse("trust bundle tenantId must be a non-empty string");
@@ -293,13 +338,15 @@ public final class TrustBundle {
       }
     }
     // A key listed as both ordinary and offline-only would undo the split the second list exists for.
+    // Compared by alias identity (ADR 032): a dual key and its P-256 component, or two dual keys
+    // sharing one, are the same key here, as are two encodings of one P-256 key.
     Set<String> ordinaryKeys = new HashSet<>();
     for (JsonNode a : approvers) {
-      ordinaryKeys.addAll(Js.strings(a.get("publicKeys")));
+      for (String k : Js.strings(a.get("publicKeys"))) ordinaryKeys.add(Verify.signingKeyAliasIdentity(k));
     }
     for (JsonNode a : approvers) {
       for (String k : Js.strings(a.get("offlinePublicKeys"))) {
-        if (ordinaryKeys.contains(k)) {
+        if (ordinaryKeys.contains(Verify.signingKeyAliasIdentity(k))) {
           return TrustBundleResult.refuse("trust bundle lists an offline signing key as an ordinary key");
         }
       }
@@ -351,6 +398,56 @@ public final class TrustBundle {
     JsonNode offline = a.get("offlinePublicKeys");
     // Absent is fine — bundles from before offline keys existed. Present (even as null) must be a list.
     return offline == null || Js.isStringArray(offline, true);
+  }
+
+  /** The pinned AKP JWK as an ML-DSA-65 public key, or null when it is not exactly that shape. */
+  private static PublicKey pqKeyFromJwk(JsonNode jwk) {
+    if (jwk == null || !jwk.isObject()) return null;
+    JsonNode pub = jwk.get("pub");
+    // A private key in the pinned file is a provisioning error, never a key to verify with.
+    if (!"AKP".equals(Js.text(jwk.get("kty"))) || !MlDsa.ML_DSA_65.equals(Js.text(jwk.get("alg")))
+        || pub == null || !pub.isTextual() || jwk.has("priv")) return null;
+    // Unpadded base64url only (RFC 7515 §2), decoding to exactly the raw 1952-byte key.
+    String text = pub.textValue();
+    if (!UNPADDED_BASE64URL.matcher(text).matches()) return null;
+    byte[] raw;
+    try {
+      raw = java.util.Base64.getUrlDecoder().decode(text);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+    if (raw.length != MlDsa.PUBLIC_KEY_LENGTH || !Base64Url.encode(raw).equals(text)) return null;
+    byte[] prefix = java.util.HexFormat.of().parseHex(MlDsa.SPKI_PREFIX_HEX);
+    byte[] spki = java.util.Arrays.copyOf(prefix, prefix.length + raw.length);
+    System.arraycopy(raw, 0, spki, prefix.length, raw.length);
+    try {
+      return MlDsa.publicKey(spki);
+    } catch (GeneralSecurityException e) {
+      return null;
+    }
+  }
+
+  /** The co-signature check (ADR 032 decision 5), in the reference's order. Null when it verifies. */
+  private static String pqSignatureProblem(String pqSignature, JsonNode gatewayPqJwk, String payloadB64) {
+    if (!MlDsa.supported()) return PQ_UNSUPPORTED_REASON;
+    PublicKey key = pqKeyFromJwk(gatewayPqJwk);
+    if (key == null) return PQ_KEY_MALFORMED_REASON;
+    if (pqSignature == null || pqSignature.isEmpty()) return PQ_SIGNATURE_MISSING_REASON;
+    String[] parts = Js.trim(pqSignature).split("\\.", -1);
+    if (parts.length != 3) return PQ_SIGNATURE_MALFORMED_REASON;
+    byte[] headerBytes = Base64Url.decodeStrict(parts[0]);
+    JsonNode header = headerBytes == null ? null : Js.parse(utf8(headerBytes));
+    if (header == null || !header.isObject()) return PQ_SIGNATURE_HEADER_REASON;
+    JsonNode alg = header.get("alg");
+    if (alg == null || !alg.isTextual() || !alg.textValue().equals(MlDsa.ML_DSA_65)) {
+      return "trust bundle pqSignature alg must be ML-DSA-65, got "
+          + (alg != null && alg.isTextual() ? alg.textValue() : "(none)");
+    }
+    if (!parts[1].equals(payloadB64)) return PQ_SIGNATURE_PAYLOAD_REASON;
+    byte[] signature = Base64Url.decodeStrict(parts[2]);
+    if (signature == null) return PQ_SIGNATURE_INVALID_REASON;
+    return MlDsa.verify(key, (parts[0] + "." + parts[1]).getBytes(StandardCharsets.UTF_8), signature)
+        ? null : PQ_SIGNATURE_INVALID_REASON;
   }
 
   private static PublicKey rsaPublicKey(JsonNode jwk) throws GeneralSecurityException {
@@ -420,11 +517,48 @@ public final class TrustBundle {
   }
 
   /**
+   * As {@link #save(Path, String, JsonNode)}, also writing the ADR 032 co-signature
+   * ({@code trust-bundle-pq.jws}) and the PINNED gateway ML-DSA-65 key ({@code gateway-pq-key.jwk.json})
+   * when given. Once the key file exists, {@link #load} requires and verifies the co-signature.
+   */
+  public static void save(Path dir, String jws, JsonNode gatewayJwk, String pqSignature, JsonNode gatewayPqJwk)
+      throws IOException {
+    save(dir, jws, gatewayJwk);
+    if (pqSignature != null) SecureFiles.writePrivateFile(dir.resolve(PQ_BUNDLE_FILE), pqSignature);
+    if (gatewayPqJwk != null) {
+      try {
+        SecureFiles.writePrivateFile(dir.resolve(PQ_KEY_FILE),
+            Js.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(gatewayPqJwk) + "\n");
+      } catch (JsonProcessingException e) {
+        throw new IOException("could not serialize the gateway ML-DSA-65 JWK", e);
+      }
+    }
+  }
+
+  /**
    * Load and verify the bundle in {@code dir}. Fails closed and loudly: there is deliberately no
    * "continue without a bundle" path, because the fallback would be an unverified approver set —
    * the one thing DIV Invariant 3 forbids.
    */
   public static TrustBundleResult load(Path dir, Instant asOf) {
+    // ADR 032: a pinned ML-DSA-65 key file makes the co-signature mandatory; the co-signature file
+    // alone (no pinned key) is ignored.
+    JsonNode gatewayPqJwk = null;
+    String pqSignature = null;
+    Path pqKeyPath = dir.resolve(PQ_KEY_FILE);
+    if (Files.exists(pqKeyPath)) {
+      try {
+        gatewayPqJwk = Js.parse(Files.readString(pqKeyPath, StandardCharsets.UTF_8));
+      } catch (IOException | RuntimeException e) {
+        gatewayPqJwk = null;
+      }
+      if (gatewayPqJwk == null) return TrustBundleResult.refuse(PQ_KEY_MALFORMED_REASON);
+      try {
+        pqSignature = Js.trim(Files.readString(dir.resolve(PQ_BUNDLE_FILE), StandardCharsets.UTF_8));
+      } catch (IOException | RuntimeException e) {
+        pqSignature = null;
+      }
+    }
     String jws;
     try {
       jws = Js.trim(Files.readString(dir.resolve(BUNDLE_FILE), StandardCharsets.UTF_8));
@@ -441,7 +575,7 @@ public final class TrustBundle {
     if (jwk == null) {
       return TrustBundleResult.refuse("no pinned gateway key at " + dir.resolve(KEY_FILE));
     }
-    return verify(jws, jwk, asOf);
+    return verify(jws, jwk, asOf, pqSignature, gatewayPqJwk);
   }
 
   /** {@link #load(Path, Instant)} as of now. */
@@ -545,7 +679,7 @@ public final class TrustBundle {
    */
   public Optional<ResolvedRequirement> requirementFor(String actionType, String display,
       String requesterDid) {
-    if (v == null || (v != 1L && v != 2L)
+    if (v == null || (v != 1L && v != 2L && v != 3L)
         || !TYPE.equals(type)
         || (!"DENY".equals(unmatchedActionPolicy) && !"BASELINE".equals(unmatchedActionPolicy))
         || !policyIsList
@@ -589,7 +723,8 @@ public final class TrustBundle {
             "human", excluded,
             // Carried, never dropped: the offline ceremony refuses it explicitly (DIV §5a.3 step 4)
             // and a relying party's step-3d floor built from this requirement keeps demanding it.
-            winner.requireEnrolledDevice() ? Boolean.TRUE : null),
+            winner.requireEnrolledDevice() ? Boolean.TRUE : null,
+            winner.requirePostQuantum() ? Boolean.TRUE : null),
         winner.approverDids()));
   }
 

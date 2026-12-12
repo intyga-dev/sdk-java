@@ -22,11 +22,11 @@ Runtime dependencies: `com.intyga:intyga-verify` and Jackson (`jackson-databind`
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-sdk</artifactId>
-  <version>2.3.2</version>
+  <version>2.4.0</version>
 </dependency>
 ```
 
-Gradle: `implementation("com.intyga:intyga-sdk:2.3.2")`.
+Gradle: `implementation("com.intyga:intyga-sdk:2.4.0")`.
 
 ## Require a human approval before a high-risk action
 
@@ -138,15 +138,20 @@ v1 runtime, session and budget gate; that integration remains in the TypeScript 
 
 `ApprovalResult.receipt()` is the signed receipt as raw JSON (`JsonNode`); `ApprovalReceipt.parse(...)` turns it into a verifier receipt with no re-serialization. `packages/verify-java`'s README states exactly what it verifies; read it before relying on a property it does not establish.
 
+### Post-quantum (ADR 032)
+
+A trust bundle exported with an ML-DSA-65 co-signature is checked against a pinned gateway ML-DSA-65 key when `gateway-pq-key.jwk.json` is present next to the bundle (`TrustBundle.save(dir, jws, jwk, pqSignature, gatewayPqJwk)`); RS256 is still verified first. A dual offline signing key (`DualOfflineKey`, a PEM with a P-256 and an ML-DSA-65 PKCS#8 block) signs `ES256+ML-DSA-65` witnesses, and an action whose rule sets `requirePostQuantum` cannot be approved out of band. These need ML-DSA-65 from Java 24+ or BouncyCastle on the classpath (see `packages/verify-java`'s README); without it they are refused, never downgraded.
+
 ## API
 
 - `IntygaClient.builder()` — `gatewayUrl` + either a pre-minted `token` or `clientId`/`clientSecret`; `build()` performs no I/O, and throws `IllegalArgumentException` unless `gatewayUrl` is `https://` (plain `http://` is accepted only for a loopback host — `localhost`, `127.0.0.0/8`, `::1` — for local development). An exchanged token is re-exchanged automatically shortly before the `expires_in` the gateway reports (and once more on a 401), so a long-lived client never has to manage tokens; a pre-minted `token` is used as given and never refreshed.
 - `requireApproval(description, options)` — create a challenge and block until resolved (default 120s wait, 2s poll).
 - `requireApprovalOrThrow(description, options)` — same, but non-APPROVED throws `ApprovalRefusedException`.
 - `ApprovalGuard.builder(client, approvers).…build().wrap(tool)` — verified, consuming callback guard.
-- `authorize` / `status` / `consume` — the individual steps (create, poll, execution-time re-bind). `authorize` requires a `target`; `consume` takes `(nonce, target, actionType, params)` and must be given the same target the approval was bound to.
+- `authorize` / `status` / `consume` — the individual steps (create, poll, execution-time re-bind). `authorize` requires a `target`; `consume` takes `(nonce, target, actionType, params)` and must be given the same target the approval was bound to. A refused `consume` is an HTTP 409 and throws `GatewayRefusedException`; `ConsumeResult.reason()` is not where the cause is reported (see `refusal()` below).
+- `withdraw(nonce, reason)` — take a `PENDING` or `APPROVED` challenge you requested back before it is redeemed. `reason` is one of `IntygaClient.WITHDRAW_REASONS` (`not_needed`, `execution_refused`, `superseded`); anything else throws `IllegalArgumentException` before a request is sent. The challenge becomes `WITHDRAWN`: a terminal status that does not authorize, on which a wait ends exactly as on `DENIED` or `EXPIRED`. The gateway then refuses any later `consume` and the ledger records the withdrawal and its reason. It records what the requester said; it is not the approver changing their mind. A receipt you already fetched still verifies offline until its signed expiry, so a relying party that verifies offline keeps its own used-nonce record. Idempotent; returns `WithdrawResult(ok, status)`.
 - `verify(documentHash)` — public witness lookup.
-- Exceptions: `GatewayRefusedException` (the gateway answered non-2xx; carries the status) vs `GatewayUnreachableException` (could not ask at all) — kept distinct because a policy refusal handled as an outage is a policy bypass.
+- Exceptions: `GatewayRefusedException` (the gateway answered non-2xx; carries the status) vs `GatewayUnreachableException` (could not ask at all) — kept distinct because a policy refusal handled as an outage is a policy bypass. For a refused `consume` or `withdraw`, `GatewayRefusedException.refusal()` is the closed code the gateway named in its `x-intyga-refusal` response header — one of `IntygaClient.AUTHORIZATION_REFUSALS` (`already_used`, `expired`, `action_mismatch`, `withdrawn`, …) — or `null` when the header is absent or holds a code this client does not know.
 - Offline verification: `com.intyga.verify.Verify.verifyApprovalReceipt(...)` — see [`verify-java`](https://github.com/intyga-dev/verify-java).
 
 ### Execution evidence (DEWP 1.1 §4.7)

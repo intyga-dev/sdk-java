@@ -13,6 +13,12 @@ public enum ApprovalStatus {
   EXPIRED,
   PENDING,
   /**
+   * The requester took the challenge back before it was redeemed ({@link IntygaClient#withdraw}).
+   * Terminal, and it does NOT authorize: a wait ends on it exactly as it ends on {@link #DENIED} or
+   * {@link #EXPIRED}, and the gateway refuses any later {@link IntygaClient#consume}.
+   */
+  WITHDRAWN,
+  /**
    * An OFFLINE APPROVAL authorized this — real human signatures, collected out of band at incident
    * time because the gateway could not be reached (DIV §5a). Only {@link IntygaClient#requireApproval}
    * with per-call offline options ever returns it.

@@ -49,6 +49,43 @@ public final class IntygaClient {
   // clock skew and request latency a poll loop actually sees; every port uses the same margin.
   private static final long MAX_REFRESH_MARGIN_NANOS = Duration.ofSeconds(60).toNanos();
 
+  /**
+   * Why the gateway refused a {@link #consume} or a {@link #withdraw}: every code the {@code
+   * x-intyga-refusal} response header of its 409 may hold, and so every value {@link
+   * GatewayRefusedException#refusal()} can return. Unmodifiable.
+   *
+   * <p>Mirrors {@code authorizationRefusal} in packages/mcp-schemas/src/index.ts (this package
+   * cannot import it): change one, grep the other. All five SDKs carry the same list, pinned by
+   * {@code authorization-refusal-vectors.json}.
+   */
+  public static final List<String> AUTHORIZATION_REFUSALS =
+      List.of(
+          "unknown_nonce",
+          "not_redeemable",
+          "already_used",
+          "not_approved",
+          "withdrawn",
+          "tenant_mismatch",
+          "expired",
+          "not_signable",
+          "action_mismatch",
+          "standing_lost",
+          "discovery_stale",
+          "not_withdrawable");
+
+  /**
+   * Why a requester withdraws a challenge: the only values {@link #withdraw} sends. Closed because
+   * the reason is written to the ledger. Unmodifiable.
+   *
+   * <p>Mirrors {@code authorizationWithdrawReason} in packages/mcp-schemas/src/index.ts (this
+   * package cannot import it): change one, grep the other. All five SDKs carry the same list,
+   * pinned by {@code authorization-refusal-vectors.json}.
+   */
+  public static final List<String> WITHDRAW_REASONS =
+      List.of("not_needed", "execution_refused", "superseded");
+
+  private static final String REFUSAL_HEADER = "x-intyga-refusal";
+
   // Tree-model + own-final-records only. Polymorphic default typing (Jackson's CVE surface) is
   // never enabled. Unknown fields are ignored so a gateway that grows a response field does not
   // break deployed clients.
@@ -284,6 +321,10 @@ public final class IntygaClient {
    * an earlier Go client, which made single-use redemption unreachable entirely: the challenge
    * stayed APPROVED rather than CONSUMED, and stayed replayable by any holder of the same token
    * until it expired naturally.
+   *
+   * @throws GatewayRefusedException when the gateway refuses the redemption (HTTP 409). Its {@link
+   *     GatewayRefusedException#refusal() refusal()} is the closed code that says why — one of
+   *     {@link #AUTHORIZATION_REFUSALS}, or null when the gateway named none this client knows.
    */
   public ConsumeResult consume(
       String nonce, String target, String actionType, Map<String, Object> params) {
@@ -297,12 +338,45 @@ public final class IntygaClient {
   }
 
   /**
+   * Take a challenge you requested back before it is redeemed: PENDING or APPROVED becomes {@link
+   * ApprovalStatus#WITHDRAWN}, the gateway refuses any later {@link #consume}, and the ledger
+   * records that you stood down and why. Use it when your own pre-execution check says no after the
+   * person signed, so the approval does not stay redeemable until its expiry.
+   *
+   * <p>It records what the requester said; it is not the approver changing their mind. A receipt
+   * you already fetched still verifies offline until its signed expiry, so a relying party that
+   * verifies offline keeps its own used-nonce record. Idempotent.
+   *
+   * @param reason one of {@link #WITHDRAW_REASONS}: {@code not_needed}, {@code execution_refused}
+   *     (your own pre-execution check said no) or {@code superseded}
+   * @throws IllegalArgumentException when {@code reason} is not one of {@link #WITHDRAW_REASONS};
+   *     nothing is sent
+   * @throws GatewayRefusedException when the gateway refuses the withdrawal (HTTP 409 — already
+   *     redeemed, for one). Its {@link GatewayRefusedException#refusal() refusal()} says why.
+   */
+  public WithdrawResult withdraw(String nonce, String reason) {
+    // Checked here, before anything is sent: the gateway would refuse it anyway, and a caller's typo
+    // must not cost a round-trip to find. The null check matters — List.of(...).contains(null) throws.
+    if (reason == null || !WITHDRAW_REASONS.contains(reason)) {
+      throw new IllegalArgumentException(
+          "withdraw reason must be one of " + String.join(", ", WITHDRAW_REASONS));
+    }
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("reason", reason);
+    return doJson(
+        "POST", "/authorize/" + pathEscape(nonce) + "/withdraw", body, WithdrawResult.class, "withdraw");
+  }
+
+  /**
    * The core zero-trust gate: call it immediately before a high-risk action. Creates the challenge
    * and blocks until the human approves/denies with their passkey, the wait times out, or the
    * gateway becomes unreachable.
    *
    * <p>A timed-out wait RETURNS a result with status {@link ApprovalStatus#EXPIRED} — expiry is an
-   * answer, not an error. See {@link #requireApprovalOrThrow} for the throwing form.
+   * answer, not an error. See {@link #requireApprovalOrThrow} for the throwing form. The wait ends
+   * on any status but PENDING — DENIED, EXPIRED, CONSUMED and {@link ApprovalStatus#WITHDRAWN}
+   * (the challenge was taken back with {@link #withdraw}) included — and only {@link
+   * ApprovalStatus#APPROVED} authorizes.
    *
    * <p>With per-call {@link RequireApprovalOptions.Builder#offline offline} options, a gateway that
    * could not be ASKED — connection failure, timeout, a 5xx, or five consecutive polling failures —
@@ -555,9 +629,18 @@ public final class IntygaClient {
     if (res.statusCode() < 200 || res.statusCode() >= 300) {
       throw new GatewayRefusedException(
           res.statusCode(),
-          method + " " + path + " failed: " + res.statusCode() + " " + res.body());
+          method + " " + path + " failed: " + res.statusCode() + " " + res.body(),
+          refusalCode(res));
     }
     return readJson(res.body(), type, op);
+  }
+
+  // The header holds ONE code. A response that repeats it is not naming a cause, so it reads as
+  // absent — which is also what a client that joins repeated headers ("a, b") would conclude. The
+  // closed-list check itself lives in GatewayRefusedException, so no caller can skip it.
+  private static String refusalCode(HttpResponse<String> res) {
+    List<String> values = res.headers().allValues(REFUSAL_HEADER);
+    return values.size() == 1 ? values.get(0) : null;
   }
 
   /**

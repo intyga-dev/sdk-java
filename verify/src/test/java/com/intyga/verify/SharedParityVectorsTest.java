@@ -163,7 +163,7 @@ final class SharedParityVectorsTest {
     runEvidenceCases(v.path("evidence").path("cases"), keyById);
   }
 
-  private static void runApprovalCases(JsonNode section, Map<String,JsonNode> keyById) {
+  static void runApprovalCases(JsonNode section, Map<String,JsonNode> keyById) {
     for (JsonNode c : section.path("cases")) {
       ObjectNode expected = section.path("expected").deepCopy();
       if (c.has("expected")) expected.setAll((ObjectNode)c.get("expected"));
@@ -232,7 +232,7 @@ final class SharedParityVectorsTest {
     }
   }
 
-  private static void runAuthorityCases(JsonNode section, Map<String,JsonNode> keyById) {
+  static void runAuthorityCases(JsonNode section, Map<String,JsonNode> keyById) {
     for (JsonNode c : section.path("cases")) {
       JsonNode e = section.path("expected");
       ObjectNode merged = e.deepCopy(); if (c.has("expected")) merged.setAll((ObjectNode)c.get("expected"));
@@ -324,7 +324,34 @@ final class SharedParityVectorsTest {
     runAuthorityCases(section.path("agentAuthority"), own);
   }
 
-  private static void runDelegationCases(JsonNode section, Map<String,JsonNode> keyById) {
+  /**
+   * ADR 032 post-quantum section, with its own keys, through the approval, delegation,
+   * agent-authority and bundle harnesses (verifier-parity-vectors.test.ts). Needs ML-DSA-65 (JDK 24+
+   * or BouncyCastle on the test classpath); {@link PostQuantumUnsupportedTest} covers a runtime with
+   * neither.
+   */
+  @Test void postQuantumVectors() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(MlDsa.supported(), "no ML-DSA-65 provider on this runtime");
+    JsonNode section = load().path("postQuantum");
+    for (String part : List.of("approvals", "delegation", "agentAuthority", "bundles"))
+      assertTrue(section.path(part).path("cases").size() > 0, "postQuantum." + part + " has no cases");
+    runApprovalCases(section.path("approvals"), keys(section));
+    runDelegationCases(section.path("delegation"), keys(section));
+    runAuthorityCases(section.path("agentAuthority"), keys(section));
+    runBundleCases(section.path("bundles").path("cases"), keys(section), null);
+  }
+
+  static Map<String, JsonNode> keys(JsonNode section) {
+    Map<String,JsonNode> own = new HashMap<>();
+    for (JsonNode k : section.path("keys")) own.put(k.path("id").asText(), k);
+    return own;
+  }
+
+  static JsonNode loadVectors() {
+    return load();
+  }
+
+  static void runDelegationCases(JsonNode section, Map<String,JsonNode> keyById) {
     assertTrue(section.path("cases").size() > 0, "delegation section has no cases");
     for (JsonNode c : section.path("cases")) {
       ObjectNode expected = section.path("expected").deepCopy();
@@ -387,7 +414,7 @@ final class SharedParityVectorsTest {
     return a -> { JsonNode k = keyById.get(a.keyId()); return k == null ? null : Ledger.parseAnchorPublicKey(k.path("spkiB64").asText(), a.algorithm()); };
   }
 
-  private static void runBundleCases(JsonNode cases, Map<String,JsonNode> keyById, JsonNode defaultPolicy) {
+  static void runBundleCases(JsonNode cases, Map<String,JsonNode> keyById, JsonNode defaultPolicy) {
     for (JsonNode c : cases) {
       Dewp.ProofBundle b = Dewp.ProofBundle.parse(c.path("bundle"));
       JsonNode o = c.path("options");
@@ -395,12 +422,24 @@ final class SharedParityVectorsTest {
       Ledger.AnchorPolicy policy = policyNode == null ? null : Records.JSON.convertValue(policyNode, Ledger.AnchorPolicy.class);
       List<Ledger.SignedAnchor> callerAnchors = new ArrayList<>();
       for (JsonNode a : o.path("divergenceAnchors")) callerAnchors.add(Records.JSON.convertValue(a, Ledger.SignedAnchor.class));
+      // postQuantum section: caller signer trust by key id ({did: [keyId]}), and requireSignatures.
+      AuditSignatures.Policy signaturePolicy = null;
+      if (o.has("signerKeyIds")) {
+        Map<String, List<String>> trustedSigners = new HashMap<>();
+        o.get("signerKeyIds").fields().forEachRemaining(e -> {
+          List<String> ks = new ArrayList<>();
+          e.getValue().forEach(id -> ks.add(keyById.get(id.asText()).path("spkiB64").asText()));
+          trustedSigners.put(e.getKey(), ks);
+        });
+        signaturePolicy = new AuditSignatures.Policy(trustedSigners, null, null);
+      }
       Dewp.BundleOptions options = new Dewp.BundleOptions(
           o.path("trustedRoot").isMissingNode() ? null : o.path("trustedRoot").asText(),
           callerAnchors.isEmpty() ? null : callerAnchors, policy, resolver(keyById),
           o.has("rekorKeyId") ? keyById.get(o.path("rekorKeyId").asText()).path("spkiB64").asText() : null,
           null, o.has("rekorIssuer") ? o.path("rekorIssuer").asText() : null, submitterKeys(o, keyById),
-          o.has("trustedCheckpoint") ? Records.JSON.convertValue(o.get("trustedCheckpoint"), Ledger.TrustedCheckpoint.class) : null);
+          o.has("trustedCheckpoint") ? Records.JSON.convertValue(o.get("trustedCheckpoint"), Ledger.TrustedCheckpoint.class) : null,
+          signaturePolicy, o.path("requireSignatures").asBoolean(false));
       Dewp.BundleVerification result = Dewp.verifyBundle(b, options);
       assertEquals(c.path("ok").asBoolean(), result.ok(), c.path("name").asText() + " " + result.notes());
       if (c.has("witnessTimes")) {

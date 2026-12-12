@@ -6,7 +6,7 @@
 
   <groupId>com.intyga</groupId>
   <artifactId>intyga-verify</artifactId>
-  <version>2.4.1</version>
+  <version>2.5.0</version>
   <packaging>jar</packaging>
 
   <name>intyga-verify</name>
@@ -101,6 +101,29 @@
   <!-- Builds the unsigned Central artefacts. Signing and upload belong to the separate enforcer;
        no publishing plugin or registry credential runs in this source repository. -->
   <profiles>
+    <!-- ADR 032: ML-DSA-65 for the hybrid post-quantum witness. JDK 24+ implements it natively
+         (JEP 497); on 17/21 BouncyCastle is used IF the application puts it on the classpath. It is
+         loaded reflectively (no compile-time dependency in main code), so it is `provided` + optional:
+         never pulled in transitively. Without either, dual witnesses and ML-DSA-65 anchors are
+         refused as unsupported, never skipped. Active unless -DnoBouncyCastle, which is how the
+         unsupported path is exercised on 17/21. -->
+    <profile>
+      <id>bouncycastle</id>
+      <activation>
+        <property>
+          <name>!noBouncyCastle</name>
+        </property>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>org.bouncycastle</groupId>
+          <artifactId>bcprov-jdk18on</artifactId>
+          <version>1.87</version>
+          <scope>provided</scope>
+          <optional>true</optional>
+        </dependency>
+      </dependencies>
+    </profile>
     <profile>
       <id>release</id>
       <build>

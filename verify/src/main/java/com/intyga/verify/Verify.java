@@ -138,8 +138,10 @@ public final class Verify {
       RequesterIdentity requester, ApprovalRequirement requirement,
       String nonce, String sealedAt, String expiresAt, String parentReceiptHash) {
     Canonical.requireValidIdentityExtensions(requester, requirement);
-    // DIV §4.3.2: this payload kind never carries requireEnrolledDevice (throws when it is TRUE).
+    // DIV §4.3.2: this payload kind never carries requireEnrolledDevice or requirePostQuantum
+    // (throws when either is TRUE).
     Canonical.enrolledDeviceField(requirement, false);
+    Canonical.postQuantumField(requirement, false);
     List<String> patterns = new ArrayList<>(actionPatterns); Collections.sort(patterns);
     List<String> aaguids = new ArrayList<>(requirement.allowedAaguids()); Collections.sort(aaguids);
     Map<String, Object> req = new LinkedHashMap<>();
@@ -334,8 +336,8 @@ public final class Verify {
     String extensionProblem = checkIdentityExtensions(receipt.requester(), requirement);
     if (extensionProblem != null) return AgentAuthorityVerification.refuse(extensionProblem);
     String classProblem = checkSignerClass(requirement); if (classProblem != null) return AgentAuthorityVerification.refuse(classProblem);
-    // DIV §5 step 3e: this payload kind can never carry requireEnrolledDevice.
-    String deviceStructure = enrolledDeviceStructureProblem(requirement, false);
+    // DIV §5 steps 3e/3f: this payload kind can never carry requireEnrolledDevice or requirePostQuantum.
+    String deviceStructure = signedFlagStructureProblem(requirement, false);
     if (deviceStructure != null) return AgentAuthorityVerification.refuse(deviceStructure);
     String floorProblem = expected == null ? null : RequirementFloor.problem(requirement, expected.requirement());
     if (floorProblem != null) return AgentAuthorityVerification.refuse(floorProblem);
@@ -488,7 +490,32 @@ public final class Verify {
     return null;
   }
 
+  /**
+   * The distinct-key identity of a key string (DIV §4.4.6, ADR 032): the P-256 point for an SPKI, a
+   * COSE_Key or a dual key's P-256 component — so encodings of one key, and a dual key and its P-256
+   * component (or two dual keys sharing one), compare equal; otherwise the decoded bytes. For
+   * duplicate and aliasing checks only, never a trust decision.
+   */
+  public static String signingKeyAliasIdentity(String key) {
+    return keyFingerprint(key);
+  }
+
+  /**
+   * Exact key identity for the enrolled-device list (DIV §4.3.2, ADR 032). Unlike
+   * {@link #signingKeyAliasIdentity} it does NOT alias a dual key with its P-256 component.
+   */
+  private static String enrolledKeyIdentity(String key) {
+    if (DualSignature.isDualPublicKey(key)) {
+      return "dual:" + java.util.HexFormat.of().formatHex(MlDsa.sha256(Base64.getDecoder().decode(key)));
+    }
+    return keyFingerprint(key);
+  }
+
   private static String keyFingerprint(String key) {
+    if (key == null) return "";
+    // ADR 032: for distinct-key counting a dual key and its P-256 component are the SAME key.
+    String dualPoint = DualSignature.p256Identity(key);
+    if (dualPoint != null) return dualPoint;
     String fingerprint = key;
     try {
       String std = key.replace('-', '+').replace('_', '/').replace("=", "");
@@ -698,9 +725,9 @@ public final class Verify {
     if (classProblem != null) {
       return VerifyResult.refuse(classProblem);
     }
-    // DIV §5 step 3e, structural half: an offline intent cannot carry requireEnrolledDevice, and an
-    // ordinary one carries it only as `true` without a hardware requirement.
-    String deviceStructure = enrolledDeviceStructureProblem(fields.requirement(), !offline);
+    // DIV §5 steps 3e/3f, structural half: an offline intent cannot carry requireEnrolledDevice or
+    // requirePostQuantum, and an ordinary one carries each only as `true` without a hardware requirement.
+    String deviceStructure = signedFlagStructureProblem(fields.requirement(), !offline);
     if (deviceStructure != null) {
       return VerifyResult.refuse(deviceStructure);
     }
@@ -917,7 +944,7 @@ public final class Verify {
       String keysProblem = enrolledDeviceKeysProblem(expected.enrolledDeviceKeys());
       if (keysProblem != null) return VerifyResult.refuse(keysProblem);
       enrolledDevices = new LinkedHashSet<>();
-      for (String key : expected.enrolledDeviceKeys()) enrolledDevices.add(keyFingerprint(key));
+      for (String key : expected.enrolledDeviceKeys()) enrolledDevices.add(enrolledKeyIdentity(key));
     }
     // Count DISTINCT approvers whose signature verifies under a key we independently trust.
     // Distinct is load-bearing: without it, N copies of one approver's signature satisfy an N-of-M
@@ -963,11 +990,18 @@ public final class Verify {
           continue;
         }
       }
-      // DIV §5 step 7: under requireEnrolledDevice only an ES256 witness under one of the caller's
-      // enrolled device keys counts. The key compared is the TRUSTED one it verified under, never
-      // the witness's own claim, so SPKI and COSE spellings of one key match.
+      // ADR 032 (DIV §5 step 7 analogue): under requirePostQuantum only a verified dual witness counts.
+      if (fields.requirement().requiresPostQuantum() && !DualSignature.DUAL_SIG_ALG.equals(w.sigAlg())) {
+        failures.add("signer " + w.signerDid() + " did not sign with an ES256+ML-DSA-65 witness, but the"
+            + " signed policy requires a post-quantum witness");
+        continue;
+      }
+      // DIV §5 step 7: under requireEnrolledDevice only an ES256 (or dual) witness under one of the
+      // caller's enrolled device keys counts. The key compared is the TRUSTED one it verified under,
+      // never the witness's own claim, so SPKI and COSE spellings of one key match — by EXACT
+      // identity: a dual key and its P-256 component are different enrolled keys (ADR 032).
       if (enrolledDevices != null
-          && ("WEBAUTHN".equals(w.sigAlg()) || !enrolledDevices.contains(keyFingerprint(matchedKey)))) {
+          && ("WEBAUTHN".equals(w.sigAlg()) || !enrolledDevices.contains(enrolledKeyIdentity(matchedKey)))) {
         failures.add("signer " + w.signerDid()
             + " did not sign with an enrolled approver device key, but the signed policy requires one");
         continue;
@@ -1106,8 +1140,8 @@ public final class Verify {
     if (classProblem != null) {
       return refuseDelegation(classProblem);
     }
-    // DIV §5 step 3e: this payload kind can never carry requireEnrolledDevice.
-    String deviceStructure = enrolledDeviceStructureProblem(fields.requirement(), false);
+    // DIV §5 steps 3e/3f: this payload kind can never carry requireEnrolledDevice or requirePostQuantum.
+    String deviceStructure = signedFlagStructureProblem(fields.requirement(), false);
     if (deviceStructure != null) {
       return refuseDelegation(deviceStructure);
     }
@@ -1303,6 +1337,30 @@ public final class Verify {
   public static final String ENROLLED_DEVICE_KEYS_MALFORMED_REASON =
       "expected.enrolledDeviceKeys() must be an array of base64 public keys";
 
+  /** ADR 032 / DIV §5 step 3f reasons. Identical text in every port (verifier-parity-vectors.json). */
+  public static final String POST_QUANTUM_MALFORMED_REASON =
+      "requirement.requirePostQuantum must be omitted or true (DIV §4.3.2)";
+  public static final String POST_QUANTUM_ORDINARY_ONLY_REASON = Canonical.POST_QUANTUM_ORDINARY_ONLY;
+  public static final String POST_QUANTUM_WITH_HARDWARE_REASON = Canonical.POST_QUANTUM_WITH_HARDWARE;
+
+  /**
+   * DIV §5 step 3f (ADR 032), the {@code requirePostQuantum} twin of the enrolled-device check: absent,
+   * or exactly {@code true} on an ordinary intent with no hardware requirement — in that order.
+   */
+  private static String postQuantumStructureProblem(ApprovalRequirement requirement, boolean ordinary) {
+    if (requirement.requirePostQuantum() == null) return null;
+    if (!requirement.requirePostQuantum()) return POST_QUANTUM_MALFORMED_REASON;
+    if (!ordinary) return POST_QUANTUM_ORDINARY_ONLY_REASON;
+    if (requirement.requiresHardwareCredential()) return POST_QUANTUM_WITH_HARDWARE_REASON;
+    return null;
+  }
+
+  /** DIV §5 steps 3e then 3f: the enrolled-device and post-quantum structural checks, in that order. */
+  private static String signedFlagStructureProblem(ApprovalRequirement requirement, boolean ordinary) {
+    String device = enrolledDeviceStructureProblem(requirement, ordinary);
+    return device != null ? device : postQuantumStructureProblem(requirement, ordinary);
+  }
+
   /**
    * DIV §5 step 3e, structural half: the field is absent, or exactly {@code true} on an ordinary
    * intent with no hardware requirement. {@code ordinary} is whether the payload type is
@@ -1459,6 +1517,14 @@ public final class Verify {
     }
     // DIV §4.4.2: absent/unknown labels fall back to ES256; policy receipts never do.
     if ("AUTO_APPROVED".equals(w.sigAlg())) return "unsupported witness signature algorithm";
+    // ADR 032: the dual label is recognised, so it is verified as dual or refused — never retried as
+    // ES256. A trusted P-256-only key fails the dual layout check, and (below) a trusted dual key never
+    // verifies a plain ES256 witness: the SPKI parser refuses trailing bytes.
+    if (DualSignature.DUAL_SIG_ALG.equals(w.sigAlg())) {
+      if (!MlDsa.supported()) return MlDsa.UNSUPPORTED_REASON;
+      return DualSignature.verify(trustedKey, receipt.canonicalPayload(), w.signature())
+          ? "" : "ES256+ML-DSA-65 dual signature does not verify against the trusted signer key";
+    }
     // ES256: the human's key signed the canonical payload bytes directly.
     byte[] pubKeyBytes;
     try {

@@ -42,7 +42,7 @@ final class NullIsMalformed {
    * malformed ("must be omitted or true"). Strict on purpose: Jackson's default boolean coercion
    * would read {@code "true"} or {@code 1} as true, which no other port accepts.
    */
-  static final class EnrolledDevice extends JsonDeserializer<Boolean> {
+  static class EnrolledDevice extends JsonDeserializer<Boolean> {
     @Override
     public Boolean deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
       if (p.currentToken() == com.fasterxml.jackson.core.JsonToken.VALUE_TRUE) return Boolean.TRUE;
@@ -60,6 +60,9 @@ final class NullIsMalformed {
       return null;
     }
   }
+
+  /** For {@code requirement.requirePostQuantum} (ADR 032): exactly {@link EnrolledDevice}'s binding. */
+  static final class TrueOnly extends EnrolledDevice {}
 
   /** For {@code requirement.excludedSignerDids}. */
   static final class DidList extends JsonDeserializer<List<String>> {

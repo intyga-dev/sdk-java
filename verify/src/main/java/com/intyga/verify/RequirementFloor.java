@@ -20,10 +20,19 @@ package com.intyga.verify;
  * @param excludedSignerDids when non-null, the signed exclusion set must cover every DID listed
  * @param requireEnrolledDevice when true, the signed requirement must also demand an enrolled
  *     approver device (DIV §4.3.2)
+ * @param requirePostQuantum when true, the signed requirement must also demand a post-quantum
+ *     ({@code ES256+ML-DSA-65}) witness (ADR 032)
  */
 public record RequirementFloor(
     int requiredApprovals, boolean requesterCannotApprove, boolean requireHardwareKey,
-    java.util.List<String> excludedSignerDids, boolean requireEnrolledDevice) {
+    java.util.List<String> excludedSignerDids, boolean requireEnrolledDevice, boolean requirePostQuantum) {
+
+  /** Source-compatible constructor for callers predating {@code requirePostQuantum}. */
+  public RequirementFloor(int requiredApprovals, boolean requesterCannotApprove,
+      boolean requireHardwareKey, java.util.List<String> excludedSignerDids, boolean requireEnrolledDevice) {
+    this(requiredApprovals, requesterCannotApprove, requireHardwareKey, excludedSignerDids,
+        requireEnrolledDevice, false);
+  }
 
   public RequirementFloor(int requiredApprovals, boolean requesterCannotApprove,
       boolean requireHardwareKey) {
@@ -39,7 +48,13 @@ public record RequirementFloor(
   /** This floor, also demanding (or no longer demanding) an enrolled approver device. */
   public RequirementFloor withRequireEnrolledDevice(boolean value) {
     return new RequirementFloor(requiredApprovals, requesterCannotApprove, requireHardwareKey,
-        excludedSignerDids, value);
+        excludedSignerDids, value, requirePostQuantum);
+  }
+
+  /** This floor, also demanding (or no longer demanding) a post-quantum witness (ADR 032). */
+  public RequirementFloor withRequirePostQuantum(boolean value) {
+    return new RequirementFloor(requiredApprovals, requesterCannotApprove, requireHardwareKey,
+        excludedSignerDids, requireEnrolledDevice, value);
   }
 
   /** The single malformed-floor text, as {@link #problem} and {@link #fromJson} report it. */
@@ -48,7 +63,8 @@ public record RequirementFloor(
 
   /**
    * A floor from your policy's JSON form ({@code requiredApprovals}, the optional boolean flags
-   * {@code requesterCannotApprove} / {@code requireHardwareKey} / {@code requireEnrolledDevice}, and
+   * {@code requesterCannotApprove} / {@code requireHardwareKey} / {@code requireEnrolledDevice} /
+   * {@code requirePostQuantum}, and
    * an optional {@code excludedSignerDids} array). The typed record cannot hold a wrongly typed
    * flag, so this is where the reference's malformed-floor refusal happens for JSON input: a
    * non-integer quorum, a flag that is present but not a boolean (an explicit {@code null}
@@ -67,8 +83,8 @@ public record RequirementFloor(
         || quorum.doubleValue() != Math.rint(quorum.doubleValue())) {
       throw new IllegalArgumentException(MALFORMED_REASON);
     }
-    boolean[] flags = new boolean[3];
-    String[] names = {"requesterCannotApprove", "requireHardwareKey", "requireEnrolledDevice"};
+    boolean[] flags = new boolean[4];
+    String[] names = {"requesterCannotApprove", "requireHardwareKey", "requireEnrolledDevice", "requirePostQuantum"};
     for (int i = 0; i < names.length; i++) {
       com.fasterxml.jackson.databind.JsonNode flag = floor.get(names[i]);
       if (flag != null && !flag.isBoolean()) throw new IllegalArgumentException(MALFORMED_REASON);
@@ -84,7 +100,7 @@ public record RequirementFloor(
         excluded.add(did.textValue());
       }
     }
-    return new RequirementFloor(quorum.intValue(), flags[0], flags[1], excluded, flags[2]);
+    return new RequirementFloor(quorum.intValue(), flags[0], flags[1], excluded, flags[2], flags[3]);
   }
 
   /** The reason stem every port uses for a signed requirement below the caller's floor. */
@@ -93,7 +109,7 @@ public record RequirementFloor(
 
   /** A quorum-only floor. */
   public static RequirementFloor ofQuorum(int requiredApprovals) {
-    return new RequirementFloor(requiredApprovals, false, false, null, false);
+    return new RequirementFloor(requiredApprovals, false, false, null, false, false);
   }
 
   /**
@@ -130,6 +146,9 @@ public record RequirementFloor(
     }
     if (floor.requireEnrolledDevice() && !signed.requiresEnrolledDevice()) {
       return WEAKER_REASON + ": it does not require an enrolled approver device (DIV §5 step 3d)";
+    }
+    if (floor.requirePostQuantum() && !signed.requiresPostQuantum()) {
+      return WEAKER_REASON + ": it does not require a post-quantum witness (DIV §5 step 3d)";
     }
     return null;
   }

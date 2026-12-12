@@ -278,6 +278,26 @@ public final class Canonical {
     return true;
   }
 
+  /** ADR 032 / DIV §4.3.2 builder refusals. Identical text in every port (verifier-parity-vectors.json). */
+  static final String POST_QUANTUM_ORDINARY_ONLY =
+      "requirePostQuantum is defined only for ordinary approval intents (DIV §4.3.2)";
+  static final String POST_QUANTUM_WITH_HARDWARE =
+      "requirePostQuantum cannot be combined with requireHardwareKey or allowedAaguids (DIV §4.3.2)";
+
+  /**
+   * Whether the optional {@code requirePostQuantum} member is signed (ADR 032) — the twin of
+   * {@link #enrolledDeviceField}: only when TRUE, as the literal {@code true}; null and FALSE omit it.
+   * Ordinary intents only, never beside a hardware requirement (no WebAuthn witness can be dual).
+   *
+   * @throws NonPortableValueException for a combination DIV §4.3.2 forbids
+   */
+  static boolean postQuantumField(ApprovalRequirement requirement, boolean ordinary) {
+    if (!requirement.requiresPostQuantum()) return false;
+    if (!ordinary) throw new NonPortableValueException(POST_QUANTUM_ORDINARY_ONLY);
+    if (requirement.requiresHardwareCredential()) throw new NonPortableValueException(POST_QUANTUM_WITH_HARDWARE);
+    return true;
+  }
+
   /**
    * The requester + requirement projection shared by all three builders. One definition rather than
    * three copies: these bytes are the contract, and a field added to one builder but not the others
@@ -287,6 +307,7 @@ public final class Canonical {
       RequesterIdentity requester, ApprovalRequirement requirement, boolean ordinary) {
     requireValidIdentityExtensions(requester, requirement);
     boolean enrolledDevice = enrolledDeviceField(requirement, ordinary);
+    boolean postQuantum = postQuantumField(requirement, ordinary);
     Map<String, Object> attestation = null;
     if (requester.attestation() != null) {
       attestation = new LinkedHashMap<>();
@@ -320,6 +341,7 @@ public final class Canonical {
       rq.put("excludedSignerDids", excluded);
     }
     if (enrolledDevice) rq.put("requireEnrolledDevice", true);
+    if (postQuantum) rq.put("requirePostQuantum", true);
     @SuppressWarnings("unchecked")
     Map<String, Object>[] out = new Map[] {req, rq};
     return out;
