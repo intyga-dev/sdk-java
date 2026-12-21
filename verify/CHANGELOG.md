@@ -3,6 +3,11 @@
 All notable changes to `com.intyga:intyga-verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.5.1]
+
+- Depends on `com.fasterxml.jackson.core:jackson-databind` 2.23.1 (was 2.23.0). No change to this
+  verifier's own code or behaviour.
+
 ## [2.5.0]
 
 - ADR 032 hybrid post-quantum witnesses (DIV 1.4.0 §4.4.2a, DEWP 1.2.0; specification edition 1.5.0). The `sigAlg` `ES256+ML-DSA-65` is recognised

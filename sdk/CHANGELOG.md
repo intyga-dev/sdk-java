@@ -3,6 +3,11 @@
 All notable changes to `com.intyga:intyga-sdk` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.4.1]
+
+- Bundles `com.intyga:intyga-verify` 2.5.1 and depends on `jackson-databind` 2.23.1 (was 2.23.0).
+  No change to this client's own code.
+
 ## [2.4.0]
 
 - **Refused redemption now names its cause.** `GatewayRefusedException.refusal()` returns the closed
