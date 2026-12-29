@@ -568,10 +568,11 @@ final class SharedParityVectorsTest {
       List<String> reasons = new ArrayList<>();
       r.execution().checks().forEach(k -> reasons.add(k.check().reason()));
       assertEquals(want, got, name + " checks " + reasons);
-      // Every §4.7.4 finding the case pins: late and untrusted contradictions, dispatch conflicts, the
+      // Every §4.7.4 finding the case pins: late statements, untrusted contradictions, dispatch conflicts, the
       // window cap per nonce and per-source continuity.
       JsonNode f = c.path("execution").path("findings");
       if (f.has("lateContradicted")) assertEquals(strings(f.path("lateContradicted")), r.execution().lateContradicted(), name + " late");
+      if (f.has("lateConfirmed")) assertEquals(strings(f.path("lateConfirmed")), r.execution().lateConfirmed(), name + " late confirmation");
       if (f.has("untrustedContradicted")) assertEquals(strings(f.path("untrustedContradicted")), r.execution().untrustedContradicted(), name + " untrusted");
       if (f.has("dispatchConflicts")) assertEquals(strings(f.path("dispatchConflicts")), r.execution().dispatchConflicts(), name + " conflicts");
       if (f.has("windowCapped")) {

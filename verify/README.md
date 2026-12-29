@@ -12,7 +12,7 @@ Java 17 or newer. One declared runtime dependency — `jackson-databind`, for JS
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-verify</artifactId>
-  <version>2.5.1</version>
+  <version>2.6.0</version>
 </dependency>
 ```
 
@@ -241,7 +241,8 @@ nonce that disagree are reported as a `dispatchConflict`. The effective deadline
 `windowCapped` says when the cut applied) and `evidenceSkewSeconds` defaults to 30 s before
 dispatch; a negative value for either falls back to its default. A trusted, bound `contradicted`
 sampled after the deadline stays `stale` but is reported as a `lateContradiction` rather than folded
-into `unconfirmed`; a bound, in-window or late `contradicted` whose signature verified under a provisioned
+into `unconfirmed`, and a trusted, bound `confirmed` sampled after it is a `lateConfirmation`: the
+effect was seen, but it never counts as confirmed; a bound, in-window or late `contradicted` whose signature verified under a provisioned
 key that established no trust (no anchored time, outside its interval, or a malformed entry) is
 reported as an `untrustedContradiction` — it cannot decide the status, and it is never silent. An
 embedded-key contradiction with no policy is neither. `sources` carries per-source continuity
@@ -249,7 +250,7 @@ embedded-key contradiction with no policy is neither. `sources` carries per-sour
 verified, which exposes a statement withheld from inside the exported range.
 `requireExecutionConfirmed` fails on any nonce that is not `confirmed`, on a dispatch conflict, a
 late contradiction, an untrusted contradiction, a gap or a divergence, and on a bundle that reports
-no nonce. It also rejects any `COMMITMENT_ONLY` entry in the covered bundle, because undisclosed
+no nonce. A late confirmation neither satisfies it nor fails it. It also rejects any `COMMITMENT_ONLY` entry in the covered bundle, because undisclosed
 content could hide a contradiction. Without the strict option, inclusion-only verification remains
 valid and reports the redaction. A single proof (`Dewp.verifyBundle`) can evaluate steps 1–4 only and reports `unbound`; its
 anchored time comes from the proof's own quorum and is given to its signature check as well.

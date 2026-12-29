@@ -632,6 +632,8 @@ public final class Dewp {
       if (execution.byNonce().isEmpty()) failures.add(new Failure("-", "Required confirmed execution: the bundle records no execution"));
       for (var item : execution.byNonce().entrySet()) {
         var status = item.getValue();
+        // §4.7.4: a late confirmation does not make the status `confirmed`, so it cannot satisfy this
+        // policy; beside an in-window confirmation it is not a failure either.
         if (!status.status().equals("confirmed")) {
           String at = status.dispatchSeq() != null ? status.dispatchSeq()
               : !status.evidenceSeqs().isEmpty() ? status.evidenceSeqs().get(0) : "-";

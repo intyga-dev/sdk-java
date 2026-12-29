@@ -84,6 +84,32 @@ final class ExecutionEvidenceTest {
   }
 
   @Test
+  void aLateTrustedConfirmationIsAFindingAndNeverAStatus() throws Exception {
+    KeyPair k = keyPair();
+    long hour = 3_600_000L;
+    var options = new ExecutionEvidence.Options(policy(spki(k)), T0_MS + 3 * hour, null, null, null);
+    var late = evidence("102", k, "confirmed", 1, 2 * hour, Map.of());
+    var r = ExecutionEvidence.evaluate(entries(approval("100"), dispatch("101", HASH, hour), late), options);
+    var n = r.byNonce().get("n-1");
+    assertEquals("stale", r.checks().get(0).check().status());
+    assertEquals("unconfirmed", n.status());
+    assertEquals(List.of(), r.confirmed());
+    assertEquals(List.of("102"), n.lateConfirmation());
+    assertEquals(List.of("n-1"), r.lateConfirmed());
+    assertEquals(List.of(), n.lateContradiction());
+    // The window is the one the governing Dispatch Record opened: the finding does not move it.
+    assertEquals(at(hour), n.effectiveDeadline());
+    // A late contradicted, an early confirmed, an unbound or an untrusted late one are not this finding.
+    for (var bundle : List.of(
+        entries(approval("100"), dispatch("101", HASH, hour), evidence("102", k, "contradicted", 1, 2 * hour, Map.of())),
+        entries(approval("100"), dispatch("101", HASH, hour), evidence("102", k, "confirmed", 1, -hour, Map.of())),
+        entries(dispatch("101", HASH, hour), late)))
+      assertEquals(List.of(), ExecutionEvidence.evaluate(bundle, options).lateConfirmed());
+    assertEquals(List.of(), ExecutionEvidence.evaluate(entries(approval("100"), dispatch("101", HASH, hour), late),
+        new ExecutionEvidence.Options(null, T0_MS + 3 * hour, null, null, null)).lateConfirmed());
+  }
+
+  @Test
   void findingsAreReportedBesideTheStatus() throws Exception {
     KeyPair k = keyPair();
     long hour = 3_600_000L, minute = 60_000L;

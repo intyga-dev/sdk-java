@@ -100,7 +100,9 @@ public final class ExecutionEvidence {
    * {@code effectiveDeadline} the one the status was evaluated against (cut to the caller's window;
    * {@code windowCapped} says when that happened). {@code dispatchConflict} lists every Dispatch
    * Record for the nonce when they disagree on {@code payloadSha256}, {@code lateContradiction} the
-   * trusted, bound {@code contradicted} statements sampled after the effective deadline, and
+   * trusted, bound {@code contradicted} statements sampled after the effective deadline,
+   * {@code lateConfirmation} the trusted, bound {@code confirmed} ones — which never change the
+   * status, extend the window or satisfy a policy that requires confirmation — and
    * {@code untrustedContradiction} the bound, in-window or late {@code contradicted} statements whose
    * signature verified under a caller-provisioned key that did not establish trust — its validity
    * could not be placed in time, or the record lay outside it (§4.7.4, §4.7.5). They cannot decide
@@ -108,7 +110,8 @@ public final class ExecutionEvidence {
    */
   public record NonceStatus(String status, String dispatchSeq, String evidenceDeadline,
       String effectiveDeadline, boolean windowCapped, List<String> dispatchConflict,
-      List<String> lateContradiction, List<String> untrustedContradiction, List<String> evidenceSeqs) {}
+      List<String> lateContradiction, List<String> lateConfirmation, List<String> untrustedContradiction,
+      List<String> evidenceSeqs) {}
 
   /**
    * DEWP §4.7.3 "Source continuity": what one source's counter shows inside the bundle. {@code gaps}
@@ -120,17 +123,18 @@ public final class ExecutionEvidence {
 
   /**
    * DEWP §4.7 over one evidence bundle. {@code lateContradicted} names the nonces with a late
-   * contradiction (the alert that most needs escalation), {@code untrustedContradicted} those with a
+   * contradiction (the alert that most needs escalation), {@code lateConfirmed} those with a late
+   * confirmation, {@code untrustedContradicted} those with a
    * contradiction under a provisioned key that established no trust, {@code dispatchConflicts} those
    * whose Dispatch Records disagree (§4.7.4); {@code sources} is per-source continuity (§4.7.3).
    */
   public record Verification(List<Entry> checks, Map<String, NonceStatus> byNonce, List<String> confirmed,
       List<String> contradicted, List<String> unconfirmed, List<String> pending, List<String> notReported,
-      List<String> lateContradicted, List<String> untrustedContradicted, List<String> dispatchConflicts,
-      Map<String, SourceContinuity> sources) {
+      List<String> lateContradicted, List<String> lateConfirmed, List<String> untrustedContradicted,
+      List<String> dispatchConflicts, Map<String, SourceContinuity> sources) {
     static Verification empty() {
       return new Verification(List.of(), Map.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-          List.of(), List.of(), List.of(), Map.of());
+          List.of(), List.of(), List.of(), List.of(), Map.of());
     }
   }
   /** A content-verified leaf with its seq. */
@@ -586,6 +590,7 @@ public final class ExecutionEvidence {
     /* Per nonce: the governing Dispatch Record of its bound statements (first seen). */
     Map<String, Dispatch> governingByNonce = new HashMap<>();
     Map<String, List<String>> lateContradictions = new HashMap<>();
+    Map<String, List<String>> lateConfirmations = new HashMap<>();
     Map<String, List<String>> untrustedContradictions = new HashMap<>();
     Map<String, List<ContinuityRecord>> continuityRecords = new HashMap<>();
     for (Leaf e : entries) {
@@ -620,8 +625,9 @@ public final class ExecutionEvidence {
             c = check("stale", withNote("Sampled before the dispatch evidence window (early).", note), s, trusted);
           else if (sampled > deadline.ms()) {
             c = check("stale", withNote("Sampled after the dispatch evidence window (late).", note), s, trusted);
-            if (trusted && s.verdict().equals("contradicted"))
-              lateContradictions.computeIfAbsent(s.nonce(), k -> new ArrayList<>()).add(e.seq());
+            // Both verdicts are findings of their own (§4.7.4); neither is counted by the status.
+            if (trusted) (s.verdict().equals("contradicted") ? lateContradictions : lateConfirmations)
+                .computeIfAbsent(s.nonce(), k -> new ArrayList<>()).add(e.seq());
           } else {
             c = check("verified", withNote("Statement verified and bound to its dispatch and approval.", note), s, trusted);
           }
@@ -637,7 +643,8 @@ public final class ExecutionEvidence {
     Map<String, NonceStatus> byNonce = new TreeMap<>();
     List<String> confirmed = new ArrayList<>(), contradicted = new ArrayList<>(), unconfirmed = new ArrayList<>(),
         pending = new ArrayList<>(), notReported = new ArrayList<>(), lateContradicted = new ArrayList<>(),
-        untrustedContradicted = new ArrayList<>(), dispatchConflicts = new ArrayList<>();
+        lateConfirmed = new ArrayList<>(), untrustedContradicted = new ArrayList<>(),
+        dispatchConflicts = new ArrayList<>();
     for (String nonce : nonces) {
       boolean isConfirmed = false, isContradicted = false;
       for (Entry x : checks) {
@@ -658,6 +665,7 @@ public final class ExecutionEvidence {
       List<String> conflict = new ArrayList<>();
       if (hashes.size() > 1) for (Dispatch x : all) conflict.add(x.seq());
       List<String> late = lateContradictions.getOrDefault(nonce, List.of());
+      List<String> lateConfirmation = lateConfirmations.getOrDefault(nonce, List.of());
       List<String> untrusted = untrustedContradictions.getOrDefault(nonce, List.of());
       switch (status) {
         case "contradicted" -> contradicted.add(nonce);
@@ -669,13 +677,15 @@ public final class ExecutionEvidence {
       if (!conflict.isEmpty()) dispatchConflicts.add(nonce);
       if (!untrusted.isEmpty()) untrustedContradicted.add(nonce);
       if (!late.isEmpty()) lateContradicted.add(nonce);
+      if (!lateConfirmation.isEmpty()) lateConfirmed.add(nonce);
       byNonce.put(nonce, new NonceStatus(status, d == null ? null : d.seq(), d == null ? null : d.deadline(),
           deadline == null ? null : DEWP_TIMESTAMP.format(Instant.ofEpochMilli(deadline.ms())),
-          deadline != null && deadline.capped(), List.copyOf(conflict), List.copyOf(late), List.copyOf(untrusted),
+          deadline != null && deadline.capped(), List.copyOf(conflict), List.copyOf(late),
+          List.copyOf(lateConfirmation), List.copyOf(untrusted),
           List.copyOf(evidenceSeqs.getOrDefault(nonce, List.of()))));
     }
     return new Verification(List.copyOf(checks), byNonce, confirmed, contradicted, unconfirmed, pending, notReported,
-        lateContradicted, untrustedContradicted, dispatchConflicts, continuity(continuityRecords));
+        lateContradicted, lateConfirmed, untrustedContradicted, dispatchConflicts, continuity(continuityRecords));
   }
 
   private ExecutionEvidence() {}
