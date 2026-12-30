@@ -261,7 +261,7 @@ public final class IntygaClient {
     return new Cached(token, true, nowNanos + lifetimeNanos - marginNanos);
   }
 
-  /** Creates an approval challenge and returns its nonce and initial status. */
+  /** Creates an approval challenge and returns its nonce, initial status and signed expiry. */
   public AuthorizeResponse authorize(String actionDescription, AuthorizeOptions options) {
     requireTarget(
         options.target(),
@@ -420,18 +420,18 @@ public final class IntygaClient {
     IntygaException streakRefusal = null;
     while (true) {
       if (System.nanoTime() - deadlineNanos >= 0)
-        return new ApprovalResult(ApprovalStatus.EXPIRED, null, null, nonce, authRes.agentContext());
+        return expired(authRes);
       // A human approval can outlast a transient 502 or socket hangup — don't discard the whole
       // wait over one bad poll. Only give up once the gateway looks genuinely unreachable, and
       // rethrow the typed exception so refusal-vs-outage survives to the caller.
       try {
         ApprovalResult r = status(nonce);
         if (System.nanoTime() - deadlineNanos >= 0)
-          return new ApprovalResult(ApprovalStatus.EXPIRED, null, null, nonce, authRes.agentContext());
+          return expired(authRes);
         consecutiveErrors = 0;
         streakRefusal = null;
         if (r.status() != ApprovalStatus.PENDING) {
-          return r.withChallenge(nonce, authRes.agentContext());
+          return r.withChallenge(authRes);
         }
       } catch (IntygaException e) {
         consecutiveErrors++;
@@ -450,7 +450,7 @@ public final class IntygaClient {
       }
 
       if (System.nanoTime() - deadlineNanos >= 0) {
-        return new ApprovalResult(ApprovalStatus.EXPIRED, null, null, nonce, authRes.agentContext());
+        return expired(authRes);
       }
       try {
         java.util.concurrent.TimeUnit.NANOSECONDS.sleep(Math.max(0, Math.min(interval.toNanos(), deadlineNanos - System.nanoTime())));
@@ -522,6 +522,11 @@ public final class IntygaClient {
     }
     return new ApprovalResult(
         ApprovalStatus.OFFLINE_APPROVED, null, OfflineApproval.receiptJson(r.receipt()), r.nonce(), null);
+  }
+
+  /** The local wait window closed. The nonce and expiry are the ones the challenge was created with. */
+  private static ApprovalResult expired(AuthorizeResponse created) {
+    return new ApprovalResult(ApprovalStatus.EXPIRED, null, null, null).withChallenge(created);
   }
 
   private static boolean couldNotAsk(IntygaException e) {

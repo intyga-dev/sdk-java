@@ -22,11 +22,11 @@ Runtime dependencies: `com.intyga:intyga-verify` and Jackson (`jackson-databind`
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-sdk</artifactId>
-  <version>2.4.2</version>
+  <version>2.5.0</version>
 </dependency>
 ```
 
-Gradle: `implementation("com.intyga:intyga-sdk:2.4.2")`.
+Gradle: `implementation("com.intyga:intyga-sdk:2.5.0")`.
 
 ## Require a human approval before a high-risk action
 
@@ -83,6 +83,10 @@ if (!c.ok()) {
   throw new IllegalStateException("could not consume the approval");
 }
 ```
+
+`authorize` and `status` both return `expiresAt()`, the exact value the approver signs. It limits signing,
+`consume` and offline verification alike. Pass `timeoutSeconds` (seconds, 1 to 86,400; 120 on the hosted service when
+omitted) if you act later than that; an AI agent's request is held to 300.
 
 Agent receipts add signed continuity context; use the agent context expected by your service when
 verifying them. A configuration digest is an RP claim, not an agent integrity attestation.

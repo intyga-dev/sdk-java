@@ -12,7 +12,7 @@ Java 17 or newer. One declared runtime dependency — `jackson-databind`, for JS
 <dependency>
   <groupId>com.intyga</groupId>
   <artifactId>intyga-verify</artifactId>
-  <version>2.6.0</version>
+  <version>2.6.1</version>
 </dependency>
 ```
 
@@ -47,6 +47,11 @@ if (!res.ok()) {
   throw new IllegalStateException("refusing to proceed: " + res.reason());
 }
 ```
+
+**Build the expected `params` from what you are about to run, never from `receipt.params()`.** The
+`params`, `target` and `actionType` on the receipt are an unsigned echo for display (DIV §4.4.1): anyone
+who holds the receipt can edit them, and the verifier ignores them. Passing them back as the expectation
+only compares the receipt with itself, and says nothing about what your code will execute.
 
 A receipt arrives from the client as raw JSON; `ApprovalReceipt.parse(...)` accepts either a `String` or the `JsonNode` that `com.intyga.sdk.ApprovalResult.receipt()` returns.
 

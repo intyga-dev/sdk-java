@@ -2,6 +2,7 @@ package com.intyga.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -159,6 +160,59 @@ class IntygaClientTest {
     var result = client.requireApproval("wire", RequireApprovalOptions.builder()
         .authorize(wipeOptions()).build());
     assertEquals("issued", result.agentContext().path("nbf").asText());
+  }
+
+  /** authorize, status and requireApproval against one fixed pair of gateway answers. */
+  private record ExpiryRun(AuthorizeResponse opened, ApprovalResult status, ApprovalResult waited) {}
+
+  private ExpiryRun expiryRun(String id, String created, String polled, Duration timeout) {
+    // One prefix per run: a JDK HttpServer context cannot be registered twice.
+    server.createContext(
+        "/" + id + "/authorize",
+        e -> respond(e, 200, "{\"nonce\":\"n1\",\"status\":\"PENDING\"" + created + "}"));
+    server.createContext("/" + id + "/authorize/n1", e -> respond(e, 200, polled));
+    var client = IntygaClient.builder().gatewayUrl(baseUrl() + "/" + id).token("t").build();
+    return new ExpiryRun(
+        client.authorize("wire", wipeOptions()),
+        client.status("n1"),
+        client.requireApproval(
+            "wire",
+            RequireApprovalOptions.builder()
+                .authorize(wipeOptions())
+                .timeout(timeout)
+                .interval(Duration.ofMillis(1))
+                .build()));
+  }
+
+  @Test
+  void exposesTheSignedExpiryVerbatim() {
+    String signed = "2026-12-30T10:02:00.000Z";
+    String field = ",\"expiresAt\":\"" + signed + "\"";
+    String approved = "{\"status\":\"APPROVED\"" + field + "}";
+    Duration wait = Duration.ofSeconds(5);
+
+    ExpiryRun both = expiryRun("both", field, approved, wait);
+    assertEquals(signed, both.opened().expiresAt());
+    assertEquals(signed, both.status().expiresAt());
+    assertEquals(ApprovalStatus.APPROVED, both.waited().status());
+    assertEquals(signed, both.waited().expiresAt());
+
+    // A wait that runs out locally still says when the approval itself ends.
+    ApprovalResult local =
+        expiryRun("local", field, "{\"status\":\"PENDING\"}", Duration.ofMillis(50)).waited();
+    assertEquals(ApprovalStatus.EXPIRED, local.status());
+    assertEquals("n1", local.nonce());
+    assertEquals(signed, local.expiresAt());
+
+    // The value from creation wins; a poll supplies it only when creation did not.
+    String other = "{\"status\":\"APPROVED\",\"expiresAt\":\"2030-01-01T00:00:00.000Z\"}";
+    assertEquals(signed, expiryRun("conflict", field, other, wait).waited().expiresAt());
+    assertEquals(signed, expiryRun("poll", "", approved, wait).waited().expiresAt());
+
+    // A gateway that predates the field.
+    ExpiryRun older = expiryRun("older", "", "{\"status\":\"APPROVED\"}", wait);
+    assertNull(older.opened().expiresAt());
+    assertNull(older.waited().expiresAt());
   }
 
   @Test

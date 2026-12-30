@@ -69,7 +69,12 @@ public final class AuthorizeOptions {
 
   public Map<String, Object> agentContext() { return agentContext; }
 
-  /** Optional override of the server's default challenge TTL; 0 means unset (not sent). */
+  /**
+   * Lifetime of the approval in seconds, 1 to 86,400; 0 means unset (not sent), which leaves the
+   * gateway's default (120 on the hosted service). It covers signing, {@link IntygaClient#consume}
+   * and offline verification together, not only the wait for a signature. An AI_AGENT request is held
+   * to 300.
+   */
   public int timeoutSeconds() {
     return timeoutSeconds;
   }

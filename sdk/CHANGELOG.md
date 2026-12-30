@@ -3,6 +3,17 @@
 All notable changes to `com.intyga:intyga-sdk` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.5.0]
+
+- **The approval's signed expiry is exposed.** `authorize` and `status` return `expiresAt()`, the exact value
+  the approver signs, and `requireApproval` keeps it on every result that came from a challenge, a locally
+  expired wait included. It limits signing, redemption and offline verification alike. Absent against a
+  gateway that does not send it. The records `AuthorizeResponse` and
+  `ApprovalResult` gain a component; their earlier constructors remain.
+- The `timeoutSeconds` documentation now states the range (1 to 86,400 seconds), the hosted default (120) and
+  the 300-second ceiling for an AI agent's request.
+- Bundles `com.intyga:intyga-verify` 2.6.1 (was 2.6.0). No change to verification.
+
 ## [2.4.2]
 
 - Bundles `com.intyga:intyga-verify` 2.6.0 (was 2.5.1), which reports DEWP 1.3.0 late

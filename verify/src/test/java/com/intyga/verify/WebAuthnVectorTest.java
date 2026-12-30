@@ -1,5 +1,6 @@
 package com.intyga.verify;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -115,5 +116,48 @@ class WebAuthnVectorTest {
     assertFalse(
         Verify.verifyApprovalReceipt(v.receipt(), tampered, pinned(v)).ok(),
         "tampered params must not verify");
+  }
+
+  /**
+   * {@code receipt.params}, like its target and actionType, is an unsigned echo of the payload (DIV
+   * §4.4.1). Whoever holds a receipt can edit it: rewriting it to match a swapped action must not
+   * make the swap verify, and rewriting it alone changes nothing.
+   */
+  @Test
+  void anEditedParamsEchoCannotCarryASwappedAction() {
+    String mismatch = "target/params/actionType do not match what was approved";
+    Vector v = load();
+    Expected genuine = v.expected();
+    String target = "prod-payments-eu";
+    String actionType = "payments.refund";
+    Map<String, Object> params = Map.of("amount", 99999);
+
+    VerifyResult paramsOnly = Verify.verifyApprovalReceipt(
+        withEcho(v.receipt(), v.receipt().target(), v.receipt().actionType(), params),
+        new Expected(
+            genuine.target(), genuine.nonce(), genuine.actionType(), params, genuine.approvers()),
+        pinned(v));
+    assertFalse(paramsOnly.ok());
+    assertEquals(mismatch, paramsOnly.reason());
+
+    ApprovalReceipt edited = withEcho(v.receipt(), target, actionType, params);
+    VerifyResult wholeAction = Verify.verifyApprovalReceipt(
+        edited,
+        new Expected(target, genuine.nonce(), actionType, params, genuine.approvers()),
+        pinned(v));
+    assertFalse(wholeAction.ok());
+    assertEquals(mismatch, wholeAction.reason());
+
+    // The refusal comes from the caller's own values, not from the edit.
+    VerifyResult echoOnly = Verify.verifyApprovalReceipt(edited, genuine, pinned(v));
+    assertTrue(echoOnly.ok(), echoOnly.reason());
+  }
+
+  private static ApprovalReceipt withEcho(
+      ApprovalReceipt r, String target, String actionType, Map<String, Object> params) {
+    return new ApprovalReceipt(
+        r.canonicalPayload(), target, actionType, r.actionDescription(), params,
+        r.signatures(), r.signerDid(), r.signerPublicKey(), r.signature(), r.sigAlg(),
+        r.authenticatorData(), r.clientDataJSON(), r.requester(), r.verificationCode());
   }
 }

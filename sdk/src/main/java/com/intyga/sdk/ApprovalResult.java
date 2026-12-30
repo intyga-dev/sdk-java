@@ -18,6 +18,10 @@ import com.fasterxml.jackson.databind.JsonNode;
  *     ({@code status, dispatchedAt, evidenceDeadline, evidence[]}); null otherwise. Confirmed or
  *     contradicted come only from statements a registered evidence source signed — what it
  *     observed, not proof of what physically happened.
+ * @param expiresAt the signed expiry (RFC 3339, UTC), exactly as the approver signs it. It bounds
+ *     signing, {@link IntygaClient#consume} and offline verification alike, so act before it. Null
+ *     from a gateway that predates the field, for a nonce the gateway does not know as yours, and on
+ *     an {@link ApprovalStatus#OFFLINE_APPROVED} result.
  */
 public record ApprovalResult(
     ApprovalStatus status,
@@ -25,22 +29,42 @@ public record ApprovalResult(
     JsonNode receipt,
     String nonce,
     JsonNode agentContext,
-    JsonNode execution) {
+    JsonNode execution,
+    String expiresAt) {
+
+  public ApprovalResult(
+      ApprovalStatus status,
+      String signatureHash,
+      JsonNode receipt,
+      String nonce,
+      JsonNode agentContext,
+      JsonNode execution) {
+    this(status, signatureHash, receipt, nonce, agentContext, execution, null);
+  }
 
   public ApprovalResult(
       ApprovalStatus status, String signatureHash, JsonNode receipt, String nonce, JsonNode agentContext) {
-    this(status, signatureHash, receipt, nonce, agentContext, null);
+    this(status, signatureHash, receipt, nonce, agentContext, null, null);
   }
 
   public ApprovalResult(ApprovalStatus status, String signatureHash, JsonNode receipt, String nonce) {
-    this(status, signatureHash, receipt, nonce, null, null);
+    this(status, signatureHash, receipt, nonce, null, null, null);
   }
 
-  ApprovalResult withChallenge(String nonce, JsonNode context) {
-    return new ApprovalResult(status, signatureHash, receipt, nonce, context, execution);
+  /** This result, bound to the challenge it belongs to: what it was created with wins over a poll. */
+  ApprovalResult withChallenge(AuthorizeResponse created) {
+    return new ApprovalResult(
+        status,
+        signatureHash,
+        receipt,
+        created.nonce(),
+        created.agentContext(),
+        execution,
+        created.expiresAt() != null ? created.expiresAt() : expiresAt);
   }
 
   ApprovalResult withNonce(String nonce) {
-    return new ApprovalResult(status, signatureHash, receipt, nonce, agentContext, execution);
+    return new ApprovalResult(
+        status, signatureHash, receipt, nonce, agentContext, execution, expiresAt);
   }
 }
