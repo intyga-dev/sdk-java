@@ -30,6 +30,12 @@ Gradle: `implementation("com.intyga:intyga-sdk:2.5.0")`.
 
 ## Require a human approval before a high-risk action
 
+The approver keys, the WebAuthn origin and the RP ID below can all come from one file, the
+**trust anchor**. An administrator exports it in the INTYGA console: open **Governance → Approval Rules**, expand
+**Export trust anchor for independent verification** and select **Download**
+([direct link](https://app.intyga.com/approvals?open=trust-anchor)). Review it and ship it with your
+deployment; never take these values from a receipt.
+
 ```java
 import com.intyga.sdk.*;
 import com.intyga.verify.*;

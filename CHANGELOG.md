@@ -13,6 +13,7 @@ All notable changes to `com.intyga:intyga-sdk` are documented here. The format f
 - The `timeoutSeconds` documentation now states the range (1 to 86,400 seconds), the hosted default (120) and
   the 300-second ceiling for an AI agent's request.
 - Bundles `com.intyga:intyga-verify` 2.6.1 (was 2.6.0). No change to verification.
+- README: where the console exports the trust-anchor file, with a direct link.
 
 ## [2.4.2]
 
